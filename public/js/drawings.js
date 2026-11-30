@@ -6,7 +6,7 @@ import { t } from './i18n.js';
 import { fixed, store as settings } from './util.js';
 import { STROKE_TOOLS, strokeOf } from './stroke.js';
 import { activeLevels, fibOf, labelText, levelPrice } from './fib.js';
-import { LABEL_TOOLS } from './point-editor.js';
+import { LABEL_TOOLS, labelPosDefault } from './point-editor.js';
 
 export const TOOLS = {
   cursor: { label: t('draw.tool.cursor'), points: 0 },
@@ -91,10 +91,16 @@ const store = {
   load(key) {
     try { return JSON.parse(localStorage.getItem(`wickline.drawings.${key}`)) || []; } catch { return []; }
   },
-  save(key, items) {
-    try { localStorage.setItem(`wickline.drawings.${key}`, JSON.stringify(items)); } catch { /* ignore */ }
+  save(key, json) {
+    try { localStorage.setItem(`wickline.drawings.${key}`, json); } catch { /* ignore */ }
   },
 };
+
+// Undo / redo (#22): each saved change is one step, kept per chart and symbol while the app is open.
+const HISTORY_MAX = 100;
+const COALESCE_MS = 1000; // edits to the same field of the same drawing this close together are one step
+/** The drawings as saved, without the `_` fields the renderer caches on them. */
+const snapshot = (items) => JSON.stringify(items, (k, v) => (k.startsWith('_') ? undefined : v));
 
 const clampSize = (v) => Math.max(SYMBOL_SIZE.min, Math.min(SYMBOL_SIZE.max, Math.round(Number(v)) || SYMBOL_SIZE.default));
 const sizeStore = {
@@ -123,6 +129,7 @@ export class DrawingLayer {
     this.chart = null;
     this.series = null;
     this.drag = null;
+    this._histories = new Map(); // symbol → { undo, redo, last, mark, at }: see _changed
     const saved = settings.get('magnet', 'off');
     this.magnet = MAGNET_MODES.includes(saved) ? saved : 'off';
     this.symbolSize = sizeStore.load();
@@ -168,6 +175,9 @@ export class DrawingLayer {
     this.tfSec = tfSec;
     this.items = store.load(symbolKey).filter((d) => TOOLS[d.type]);
     this.pending = null;
+    // Back on a symbol: its history still applies unless its drawings changed meanwhile (another chart).
+    const h = this._history(), now = snapshot(this.items);
+    if (h.last !== now) Object.assign(h, { undo: [], redo: [], last: now, mark: null });
     this.select(null);
     this._changed(false);
   }
@@ -200,7 +210,7 @@ export class DrawingLayer {
       sizeStore.save(patch.size);
     }
     Object.assign(d, patch);
-    this._changed(true);
+    this._changed(true, `${d.id}:${Object.keys(patch).sort()}`);
     this.onSelect?.(d);
   }
 
@@ -249,6 +259,28 @@ export class DrawingLayer {
     return false;
   }
 
+  /** A copy of the selected drawing (same points and look, unlocked) on top of it, selected so it can be dragged away. */
+  duplicateSelected() {
+    const d = this.selected;
+    if (!d) return false;
+    const copy = clone(d);
+    for (const k of Object.keys(copy)) if (k.startsWith('_')) delete copy[k];
+    copy.id = crypto.randomUUID();
+    delete copy.locked;
+    this.items.push(copy);
+    this._changed(true);
+    this.select(copy.id);
+    return true;
+  }
+
+  /** Locks or unlocks the selected drawing. A locked drawing can still be selected, edited and deleted, but not dragged. */
+  toggleLockSelected() {
+    const d = this.selected;
+    if (!d) return false;
+    this.updateSelected({ locked: d.locked ? undefined : true });
+    return true;
+  }
+
   deleteSelected() {
     if (!this.selectedId) return false;
     this.items = this.items.filter((d) => d.id !== this.selectedId);
@@ -264,8 +296,64 @@ export class DrawingLayer {
     this._changed(true);
   }
 
-  _changed(save) {
-    if (save && this.key) store.save(this.key, this.items);
+  /** Takes back the last change to this chart's drawings (Ctrl+Z). A drawing being placed is dropped first. */
+  undo() {
+    if (this.drag) return false;
+    if (this.pending) return this.cancel();
+    return this._travel('undo', 'redo');
+  }
+
+  /** Puts back what undo took back (Ctrl+Y, Ctrl+Shift+Z). */
+  redo() {
+    if (this.drag || this.pending) return false;
+    return this._travel('redo', 'undo');
+  }
+
+  _history() {
+    let h = this._histories.get(this.key);
+    if (!h) this._histories.set(this.key, (h = { undo: [], redo: [], last: null, mark: null, at: 0 }));
+    return h;
+  }
+
+  _travel(from, to) {
+    if (!this.key) return false;
+    const h = this._history();
+    if (!h[from].length) return false;
+    h[to].push(h.last);
+    h.last = h[from].pop();
+    h.mark = null;
+    this.items = JSON.parse(h.last).filter((d) => TOOLS[d.type]);
+    store.save(this.key, h.last);
+    // Keep the selection if that drawing is still there, and refresh its toolbar (its look may be back to before).
+    const keep = this.items.some((d) => d.id === this.selectedId) ? this.selectedId : null;
+    this.selectedId = undefined;
+    this.select(keep);
+    this._changed(false);
+    return true;
+  }
+
+  /**
+   * Redraws after a change; `save` stores it and makes it an undo step. `mark` names an edit (a drawing's
+   * field): a burst of the same edit (typing a label, dragging a slider) is one step.
+   */
+  _changed(save, mark = null) {
+    if (save && this.key) {
+      const h = this._history(), now = snapshot(this.items);
+      if (h.last != null && now !== h.last) {
+        if (!(mark && mark === h.mark && Date.now() - h.at < COALESCE_MS)) {
+          h.undo.push(h.last);
+          if (h.undo.length > HISTORY_MAX) h.undo.shift();
+        } else if (h.undo.at(-1) === now) { // the burst ended where it started: nothing to undo
+          h.undo.pop();
+          mark = null;
+        }
+        h.redo = [];
+        h.mark = mark;
+        h.at = Date.now();
+      }
+      h.last = now;
+      store.save(this.key, now);
+    }
     this._axisViews = this.items.filter((d) => d.type === 'hline' || d.type === 'hray').map((d) => ({
       coordinate: () => this.series?.priceToCoordinate(d.p1.price) ?? -1000,
       text: () => this.formatPrice(d.p1.price),
@@ -342,7 +430,18 @@ export class DrawingLayer {
     return d._vwapCache;
   }
 
-  _x(time) { return this.chart.timeScale().logicalToCoordinate(this.logicalFromTime(time)); }
+  /**
+   * A time's x. logicalToCoordinate() gives 0 for an index between two bars (issue #14: a Fib drawn on
+   * 4h, seen on 1D, had a point at the chart's left edge), so place it between its two bars' x.
+   */
+  _x(time) {
+    const ts = this.chart.timeScale(), l = this.logicalFromTime(time);
+    const a = Math.floor(l), f = l - a;
+    const xa = ts.logicalToCoordinate(a);
+    if (xa == null || f < 1e-9) return xa;
+    const xb = ts.logicalToCoordinate(a + 1);
+    return xb == null ? xa : xa + (xb - xa) * f;
+  }
   _y(price) { return this.series.priceToCoordinate(price); }
 
   /**
@@ -467,11 +566,11 @@ export class DrawingLayer {
     return pts.filter(([, x, y]) => x != null && y != null);
   }
 
-  /** Starts dragging when (x, y) is on the selected drawing's handle or on any drawing. */
+  /** Starts dragging when (x, y) is on the selected drawing's handle or on any drawing (a locked one is only selected). */
   beginDrag(x, y) {
     if (this.tool !== 'cursor' || !this.series) return false;
     const sel = this.selected;
-    if (sel) {
+    if (sel && !sel.locked) {
       const h = this._handles(sel).find(([, hx, hy]) => Math.hypot(hx - x, hy - y) <= HANDLE_PX);
       if (h) { this.drag = { item: sel, handle: h[0], start: this._point(x, y, false), orig: clone(sel) }; return !!this.drag.start; }
     }
@@ -479,6 +578,7 @@ export class DrawingLayer {
     if (!id) return false;
     this.select(id);
     const item = this.selected;
+    if (item.locked) return false; // selected, but it stays where it is
     this.drag = { item, handle: 'body', start: this._point(x, y, false), orig: clone(item) };
     return !!this.drag.start;
   }
@@ -867,13 +967,26 @@ export class DrawingLayer {
     if (!d.label || d.labels === false || !LABEL_TOOLS.has(d.type)) return;
     const x1 = this._x(d.p1.time), y1 = this._y(d.p1.price);
     const x2 = this._x(d.p2.time), y2 = this._y(d.p2.price);
-    let x, y, align = 'center', base = 'bottom';
+    // Where along the drawing (issue #18): 'left' | 'center' | 'right' ('top' / 'middle' / 'bottom'
+    // on a vertical line, stored as the same three values); each type has its own default.
+    const pos = ['left', 'center', 'right'].includes(d.labelPos) ? d.labelPos : labelPosDefault(d.type);
+    const ALIGN = { left: 'left', center: 'center', right: 'right' };
+    let x, y, align = ALIGN[pos], base = 'bottom';
+    const along = (a, b) => (pos === 'left' ? a + 8 : pos === 'right' ? b - 8 : (a + b) / 2);
     switch (d.type) {
-      case 'hline': x = size.width - 8; y = y1 - 4; align = 'right'; break;
-      case 'hray': if (x1 == null) return; x = x1 + 8; y = y1 - 4; align = 'left'; break;
-      case 'vline': if (x1 == null) return; x = x1 + 6; y = 16; align = 'left'; base = 'top'; break;
-      case 'rect': if (x1 == null || x2 == null || y2 == null) return; x = Math.min(x1, x2) + 4; y = Math.min(y1, y2) - 4; align = 'left'; break;
-      default: if (x1 == null || x2 == null || y2 == null) return; x = (x1 + x2) / 2; y = (y1 + y2) / 2 - 6; // above the middle of the line
+      case 'hline': x = along(0, size.width); y = y1 - 4; break;
+      case 'hray': if (x1 == null) return; x = along(x1, size.width); y = y1 - 4; break;
+      case 'vline':
+        if (x1 == null) return;
+        x = x1 + 6; align = 'left';
+        if (pos === 'left') { y = 16; base = 'top'; } else if (pos === 'right') y = size.height - 16; else { y = size.height / 2; base = 'middle'; }
+        break;
+      case 'rect': if (x1 == null || x2 == null || y2 == null) return; x = along(Math.min(x1, x2) - 4, Math.max(x1, x2) + 4); y = Math.min(y1, y2) - 4; break;
+      default: { // lines: above the line, at its left end, middle or right end
+        if (x1 == null || x2 == null || y2 == null) return;
+        const [l, r] = x1 <= x2 ? [[x1, y1], [x2, y2]] : [[x2, y2], [x1, y1]];
+        if (pos === 'left') { x = l[0] + 6; y = l[1] - 6; } else if (pos === 'right') { x = r[0] - 6; y = r[1] - 6; } else { x = (x1 + x2) / 2; y = (y1 + y2) / 2 - 6; }
+      }
     }
     if (y1 == null || y == null) return;
     ctx.save();

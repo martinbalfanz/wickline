@@ -17,9 +17,10 @@ import { ScriptBenchmarks } from './benchmark-data.js';
 import { dashboardHtml, entryDashboardChanged } from './indicator-dashboard.js';
 import { focusLatestBars } from './viewport.js';
 import { canRunCommunity } from './community.js';
-import { LIMITS, coerceParams, safeColor } from './script-sanitize.js';
+import { LIMITS, coerceParam, coerceParams, safeColor } from './script-sanitize.js';
 import { esc, formatNumber, formatVolume, uid, withAlpha, fixed, decimalComma } from './util.js';
 import { t, lang, locale } from './i18n.js';
+import { startDownload, whenDownloaded, formatBytes } from './history.js';
 
 const DAY = 86400;
 const FLUSH_MS = 100;        // live redraws at most ~10 times per second per chart
@@ -126,6 +127,8 @@ export function normalizeChartState(s = {}) {
     tf: tfIdOf(s.tf) || '1h', // any timeframe (timeframes.js); saved ids stay as they are
     chartType: CHART_TYPES.some(([k]) => k === s.chartType) ? s.chartType : 'candles',
     logScale: !!s.logScale,
+    indicatorLegendCollapsed: s.indicatorLegendCollapsed === true,
+    activeStrategy: typeof s.activeStrategy === 'string' && s.activeStrategy ? s.activeStrategy.slice(0, 64) : null, // the strategy shown on the chart
     indicators: (Array.isArray(s.indicators) ? s.indicators : defaultIndicators())
       .filter((i) => i && typeof i === 'object' && (i.type === 'script' ? (typeof i.scriptId === 'string' && i.scriptId) : Object.hasOwn(INDICATORS, i.type)))
       .map(normalizeIndicator),
@@ -139,9 +142,14 @@ export function normalizeChartState(s = {}) {
 /** Deep copy of a chart state with fresh indicator ids (for new cells and pop-outs). */
 export function cloneChartState(s, overrides = {}) {
   const copy = JSON.parse(JSON.stringify(s));
-  copy.indicators = copy.indicators.map((i) => ({ ...i, id: uid() }));
+  const ids = new Map();
+  copy.indicators = copy.indicators.map((i) => { const id = uid(); ids.set(i.id, id); return { ...i, id }; });
+  if (copy.activeStrategy) copy.activeStrategy = ids.get(copy.activeStrategy) || null; // the same strategy, by its new id
   return { ...copy, ...overrides };
 }
+
+/** Charts ("symbol|timeframe") whose "a free Alpaca key gives years more" bar was closed: not again there until the app restarts. */
+const alpacaHintClosed = new Set();
 
 const ICON_GEAR = '<svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3h-4l-.3 2.9a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1L11 21h4l.3-2.9a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>';
 const ICON_X = '<svg viewBox="0 0 24 24" width="14" height="14"><path stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg>';
@@ -167,6 +175,9 @@ const STROKE_ICONS = {
   dotted: '<path d="M3.5 12h.01M8.5 12h.01M13.5 12h.01M18.5 12h.01" stroke-width="3"/>',
 };
 const strokeIcon = (style) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">${STROKE_ICONS[style]}</svg>`;
+const ICON_DUPLICATE = '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><rect x="8" y="8" width="12" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>';
+const ICON_LOCK = '<svg viewBox="0 0 24 24" width="16" height="16"><rect x="5" y="11" width="14" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+const ICON_UNLOCK = '<svg viewBox="0 0 24 24" width="16" height="16"><rect x="5" y="11" width="14" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 11V8a4 4 0 0 1 7.5-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
 const ICON_EDIT = '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';
 const ICON_LABELS = '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M4 7V5h11v2M9.5 5v13M7.5 18h4M14 12h6M17 12v6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
@@ -251,10 +262,12 @@ export class ChartView {
 
     this.el = document.createElement('div');
     this.el.className = 'cell';
+    const legendId = `indicator-legend-${uid()}`;
     this.el.innerHTML = `
       <div class="chart-host"></div>
       <div class="legend">
         <div class="lg-title"><span class="lg-name"></span><span class="lg-meta"></span>
+          <button class="lg-all" data-act="all-eye" hidden></button>
           <div class="qt" hidden>
             <button class="qt-sell" data-qt="sell" title="${t('chart.qtSellTitle')}"><small>${t('common.sell')}</small><b class="qt-px">—</b></button>
             <input class="qt-qty" type="number" min="0" step="any" aria-label="${t('chart.quantity')}" title="${t('chart.quantity')}">
@@ -262,9 +275,12 @@ export class ChartView {
           </div>
         </div>
         <div class="lg-ohlc"></div>
-        <div class="lg-ind"></div>
+        <div class="lg-ind" id="${legendId}"></div>
+        <button type="button" class="lg-toggle" aria-controls="${legendId} ${legendId}-panes" hidden>
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span hidden></span>
+        </button>
       </div>
-      <div class="pane-legends"></div>
+      <div class="pane-legends" id="${legendId}-panes"></div>
       <div class="draw-bar" hidden>
         <div class="db-colors">${DRAW_COLORS.map((c) => `<button data-color="${c}" style="--c:${c}" aria-label="${t('chart.colorAria', { color: c })}"></button>`).join('')}</div>
         <div class="db-stroke" hidden>
@@ -279,6 +295,8 @@ export class ChartView {
         <button data-db="labels" class="db-labels" hidden>${ICON_LABELS}</button>
         <button data-db="edit" title="${t('draw.edit')}" aria-label="${t('draw.edit')}" hidden>${ICON_EDIT}</button>
         <button data-db="fib" title="${t('common.settings')}" aria-label="${t('common.settings')}" hidden>${ICON_GEAR}</button>
+        <button data-db="duplicate" title="${t('draw.duplicate')}" aria-label="${t('draw.duplicate')}">${ICON_DUPLICATE}</button>
+        <button data-db="lock" title="${t('draw.lock')}" aria-label="${t('draw.lock')}" aria-pressed="false">${ICON_UNLOCK}</button>
         <button data-db="delete" title="${t('chart.deleteDel')}">${ICON_TRASH}</button>
       </div>
       <div class="rp-pick" hidden><div class="rp-dim"></div></div>
@@ -289,6 +307,17 @@ export class ChartView {
         <button data-rp="date" class="tb-btn">${t('chart.replay.go')}</button>
         <button data-rp="cancel" class="tb-btn">${t('common.cancel')}</button>
       </div>
+      <div class="hist-hint" hidden>
+        <span class="ha-text"></span>
+        <button data-hh="key" class="tb-btn ha-yes">${t('hist.alpacaAdd')}</button>
+        <button data-hh="close" class="tb-btn" title="${t('common.close')}" aria-label="${t('common.close')}">×</button>
+      </div>
+      <div class="hist-ask" hidden>
+        <span class="ha-text"></span>
+        <button data-ha="yes" class="tb-btn ha-yes">${t('hist.download')}</button>
+        <button data-ha="no" class="tb-btn">${t('hist.notNow')}</button>
+      </div>
+      <div class="hist-loading" hidden>${t('hist.loadingOlder')}</div>
       <div class="replay-bar" hidden>
         <button data-rp="pick" title="${t('chart.replay.pickAgain')}" aria-label="${t('chart.replay.pickAgain')}">${ICON_CUT}</button>
         <button data-rp="play" title="${t('chart.replay.playTitle')}" aria-label="${t('chart.replay.playAria')}">${ICON_PLAY}</button>
@@ -433,7 +462,9 @@ export class ChartView {
 
   // --- events ----------------------------------------------------------------
   bindEvents() {
-    this.el.addEventListener('pointerdown', () => this.hooks.onActivate?.(this), true);
+    this.el.addEventListener('pointerdown', (e) => {
+      if (!e.target.closest('.lg-toggle')) this.hooks.onActivate?.(this);
+    }, true);
 
     // Clicks and drags for drawings are read from the DOM: the chart library drops a second click
     // within ~500 ms of the first, and dragging a drawing must not pan the chart.
@@ -490,8 +521,8 @@ export class ChartView {
     toLatest.addEventListener('click', () => { this.chart.timeScale().scrollToRealTime(); toLatest.hidden = true; });
     this.chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
       this.updateToLatest(range);
-      if (!range || this.loadingOlder || !this.feed?.canLoadMore || !this.bars.length) return;
-      if (range.from < 40) this.loadOlder();
+      this.loadOlderAhead(range);
+      this.syncAlpacaHint(range);
     });
 
     const rpBar = this.q('.replay-bar');
@@ -510,6 +541,14 @@ export class ChartView {
     banner.addEventListener('click', onReplayClick);
     rpBar.querySelector('[data-rp="speed"]').addEventListener('change', (e) => this.setReplaySpeed(Number(e.target.value)));
     for (const el of [rpBar, banner, this.q('.qt')]) el.addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); });
+    this.q('.hist-ask').addEventListener('click', (e) => { const b = e.target.closest('[data-ha]'); if (b) this.answerHistory(b.dataset.ha === 'yes'); });
+    this.q('.hist-hint').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-hh]');
+      if (!b) return;
+      this.q('.hist-hint').hidden = true;
+      if (b.dataset.hh === 'key') this.hooks.onAlpacaKey?.(this);
+      else alpacaHintClosed.add(`${this.state.symbol}|${this.tf.id}`); // this chart only
+    });
     this.q('.qt').addEventListener('click', (e) => {
       const side = e.target.closest('[data-qt]')?.dataset.qt;
       if (side) this.hooks.onQuickTrade?.(this, side, Number(this.q('.qt-qty').value));
@@ -529,6 +568,7 @@ export class ChartView {
     const onLegendClick = (e) => {
       const btn = e.target.closest('button[data-act]');
       if (!btn) return;
+      if (btn.dataset.act === 'all-eye') { this.setAllIndicatorsHidden(btn.getAttribute('aria-pressed') === 'true'); return; }
       const row = btn.closest('.lg-row');
       if (btn.dataset.act === 'rm-cmp') { this.removeCompare(row.dataset.cmp); return; }
       const id = row.dataset.id;
@@ -539,6 +579,15 @@ export class ChartView {
     };
     this.q('.legend').addEventListener('click', onLegendClick);
     this.q('.pane-legends').addEventListener('click', onLegendClick);
+
+    const legendToggle = this.q('.lg-toggle');
+    for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'dblclick', 'touchstart', 'touchend', 'wheel', 'keydown', 'keyup']) {
+      legendToggle.addEventListener(type, (e) => e.stopPropagation());
+    }
+    legendToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleIndicatorLegend();
+    });
 
     this.q('.cell-tools').addEventListener('click', (e) => {
       const act = e.target.closest('[data-cell]')?.dataset.cell;
@@ -554,6 +603,8 @@ export class ChartView {
       if (style) { this.drawings.updateSelected({ style }); return; }
       const act = e.target.closest('[data-db]')?.dataset.db;
       if (act === 'delete') this.drawings.deleteSelected();
+      if (act === 'duplicate') this.drawings.duplicateSelected();
+      if (act === 'lock') this.drawings.toggleLockSelected();
       if (act === 'labels') {
         const d = this.drawings.selected;
         if (d) this.drawings.updateSelected({ labels: d.labels === false ? undefined : false });
@@ -646,6 +697,12 @@ export class ChartView {
     labels.hidden = !['long', 'short', 'avwap'].includes(d.type); // a Fib's labels are in its settings
     bar.querySelector('[data-db="fib"]').hidden = d.type !== 'fib';
     bar.querySelector('[data-db="edit"]').hidden = !editablePoints(d).length;
+    const lock = bar.querySelector('[data-db="lock"]');
+    lock.classList.toggle('on', !!d.locked);
+    lock.innerHTML = d.locked ? ICON_LOCK : ICON_UNLOCK;
+    lock.title = t(d.locked ? 'draw.unlock' : 'draw.lock');
+    lock.setAttribute('aria-label', lock.title);
+    lock.setAttribute('aria-pressed', String(!!d.locked));
     const shown = d.labels !== false;
     labels.classList.toggle('on', shown);
     labels.title = t(shown ? 'chart.labelsHide' : 'chart.labelsShow');
@@ -855,7 +912,7 @@ export class ChartView {
   addScript(scriptId) {
     const inst = { id: uid(), type: 'script', scriptId, params: {} };
     this.state.indicators.push(inst);
-    this.addScriptEntry(inst);
+    this.addScriptEntry(inst).justAdded = true; // a strategy becomes the one on the chart (applyScriptResult)
     this.buildLegend();
     this.hooks.onChange?.(this);
   }
@@ -885,13 +942,14 @@ export class ChartView {
     entry.lastRun = performance.now();
     const times = this.bars.map((b) => b.time);
     const runGen = this.loadGen;
+    const dataGen = this.dataGen;
     engine().run(script.code, this.bars, entry.inst.params, {
       tfSec: this.tf.sec, symbol: this.state.symbol, strategy: entry.inst.strategy,
       compareCloses: this.scriptBenchmarks.closes(),
     }, entry.inst.scriptId)
       .then((res) => {
         if (this.destroyed || this.live.get(entry.inst.id) !== entry) return;
-        if (runGen !== this.loadGen) { entry.again = true; return; }
+        if (runGen !== this.loadGen || dataGen !== this.dataGen) { entry.again = true; return; }
         const hadError = !!entry.error;
         entry.error = null;
         entry.name = script.name;
@@ -947,12 +1005,16 @@ export class ChartView {
       }
       // In bar order (script-sanitize.js sorts them) and never past the bars this run had.
       entry.markerData = res.markers.filter((m) => times[m.i] != null)
-        .map((m) => ({ time: times[m.i], position: m.position, shape: m.shape, color: m.color, text: m.text }));
+        .map((m) => ({ time: times[m.i], position: m.position, shape: m.shape, color: m.color, text: m.text, size: m.size }));
     } else {
       entry.markerData = [];
     }
     syncMarkers(entry);
     if (res.strategy) this.applyStrategy(entry, res.strategy, times);
+    // A strategy just added becomes the one on the chart (once its first run shows it's a strategy).
+    if (entry.justAdded && res.strategy) this.state.activeStrategy = entry.inst.id;
+    entry.justAdded = false;
+    if (res.strategy && this.applyStrategyFocus()) forceLegend = true;
     if (structural || forceLegend || dashboardChanged) this.buildLegend();
     else this.updateLegend(this.lastCrosshair);
     if (changedParams) this.hooks.onChange?.(this);
@@ -963,7 +1025,45 @@ export class ChartView {
   applyStrategy(entry, report, times) {
     entry.report = report;
     entry.times = times;
-    if (!this.main) return;
+    this.drawStrategy(entry);
+  }
+
+  /** The Strategy Tester's date-range test of this strategy while the tester shows it, if it's of this chart's symbol and timeframe. */
+  rangeShown(entry) {
+    const rg = entry.rangeShown;
+    return rg && rg.viewKey === `${this.state.symbol}|${this.tf.id}` ? rg : null;
+  }
+
+  /**
+   * Shows the Strategy Tester's date-range test of strategy `id` on the chart (its trades and numbers),
+   * or, with null, the strategy's own result on the chart's bars again. The tester shows one or the
+   * other; the chart shows the same.
+   */
+  showStrategyRange(id, result) {
+    const entry = this.live.get(id);
+    if (!entry || (entry.rangeShown || null) === (result || null)) return;
+    entry.rangeShown = result || null;
+    this.drawStrategy(entry);
+    this.updateLegend(this.lastCrosshair);
+  }
+
+  /**
+   * A strategy's trades on the chart: entry and exit markers, and lines from one to the other. From its
+   * result on the chart's bars, or from the date-range test the tester shows: those trades on the bars
+   * the chart has, by time (older ones appear as scrolling back loads their bars; this runs again after
+   * every run of the strategy, so after every load too).
+   */
+  drawStrategy(entry) {
+    if (!this.main || !entry.report) return;
+    const rg = this.rangeShown(entry);
+    const report = rg ? rg.report : entry.report;
+    let timeAt = (i) => entry.times[i];
+    let indexAt = (i) => (entry.times[i] != null ? i : null);
+    if (rg) {
+      const index = new Map(this.bars.map((b, k) => [b.time, k]));
+      timeAt = (i) => (index.has(rg.times[i]) ? rg.times[i] : null);
+      indexAt = (i) => index.get(rg.times[i]) ?? null;
+    }
     if (!entry.tradeMarkers || entry.tradeTarget !== this.main) {
       try { entry.tradeMarkers?.detach(); } catch { /* gone */ }
       if (entry.tradeLines && entry.tradeTarget) { try { entry.tradeTarget.detachPrimitive(entry.tradeLines); } catch { /* gone */ } }
@@ -976,24 +1076,60 @@ export class ChartView {
       'Take profit': 'TP', 'Stop loss': 'SL', Stop: t('chart.mk.stop'), 'Trailing stop': t('chart.mk.trail'),
       Reverse: t('chart.mk.reverse'), Close: t('chart.mk.close'),
     };
-    const markers = report.markers.filter((m) => times[m.i] != null).map((m) => {
+    const markers = report.markers.filter((m) => timeAt(m.i) != null).map((m) => {
       const long = m.side === 'long';
       if (m.kind === 'entry') {
-        return { time: times[m.i], position: long ? 'belowBar' : 'aboveBar', shape: long ? 'arrowUp' : 'arrowDown', color: long ? '#4FA3F7' : '#EC5246', text: m.id };
+        return { time: timeAt(m.i), position: long ? 'belowBar' : 'aboveBar', shape: long ? 'arrowUp' : 'arrowDown', color: long ? '#4FA3F7' : '#EC5246', text: m.id };
       }
-      return { time: times[m.i], position: long ? 'aboveBar' : 'belowBar', shape: long ? 'arrowDown' : 'arrowUp', color: '#E040FB', text: (Object.hasOwn(SHORT, m.reason) && SHORT[m.reason]) || m.reason };
+      return { time: timeAt(m.i), position: long ? 'aboveBar' : 'belowBar', shape: long ? 'arrowDown' : 'arrowUp', color: '#E040FB', text: (Object.hasOwn(SHORT, m.reason) && SHORT[m.reason]) || m.reason };
     });
     markers.sort((a, b) => a.time - b.time);
     entry.tradeMarkerData = markers;
-    entry.tradeLines.setHidden(isHidden(entry.inst));
+    entry.tradeLines.setHidden(isHidden(entry.inst) || !!entry.offChart);
     syncMarkers(entry);
-    entry.tradeLineData = {
-      trades: report.trades.map((t) => ({ ei: t.entryIndex, ep: t.entryPrice, xi: t.exitIndex, xp: t.exitPrice, win: t.pnl > 0 })),
-    };
+    const trades = [];
+    for (const tr of report.trades) {
+      const ei = indexAt(tr.entryIndex), xi = indexAt(tr.exitIndex);
+      if (ei != null && xi != null) trades.push({ ei, ep: tr.entryPrice, xi, xp: tr.exitPrice, win: tr.pnl > 0 });
+    }
+    entry.tradeLineData = { trades };
   }
 
   /** Strategy entries on this chart (for the Strategy Tester). */
   strategies() { return [...this.live.values()].filter((e) => e.def?.strategy); }
+
+  /**
+   * The one strategy shown on the chart: the one picked in the Strategy Tester, or the last added. The
+   * others stay (they run, and the tester lists them) but draw nothing and have no legend row.
+   */
+  activeStrategy() {
+    const all = this.strategies();
+    return all.find((e) => e.inst.id === this.state.activeStrategy) || all[all.length - 1] || null;
+  }
+
+  setActiveStrategy(id) {
+    if (!this.live.get(id)?.def?.strategy || id === this.activeStrategy()?.inst.id) return;
+    this.state.activeStrategy = id;
+    this.applyStrategyFocus();
+    this.buildLegend();
+    this.hooks.onChange?.(this);
+  }
+
+  /** Shows the active strategy on the chart and hides the others. → whether any changed. */
+  applyStrategyFocus() {
+    const active = this.activeStrategy();
+    let changed = false;
+    for (const e of this.strategies()) {
+      const off = e !== active;
+      if (!!e.offChart === off) continue;
+      e.offChart = off;
+      changed = true;
+      applyEntryVisibility(e);
+    }
+    // For the legend's count, which reads only this (it never touches the chart or its entries).
+    this.offChartIds = new Set(this.strategies().filter((e) => e.offChart).map((e) => e.inst.id));
+    return changed;
+  }
 
   setStrategyProps(id, props) {
     const entry = this.live.get(id);
@@ -1008,6 +1144,29 @@ export class ChartView {
   focusBars(a, b) {
     const pad = Math.max(10, Math.round((b - a) * 0.6));
     this.chart.timeScale().setVisibleLogicalRange({ from: a - pad, to: b + pad });
+  }
+
+  /** focusBars by time (a trade of a date-range backtest). False when the chart hasn't loaded that far back. */
+  focusTimes(t1, t2) {
+    const a = this.indexAtOrBefore(t1);
+    if (a < 0 || this.bars[a].time < t1 - this.tf.sec) return false;
+    this.focusBars(a, Math.max(a, this.indexAtOrBefore(t2)));
+    return true;
+  }
+
+  /**
+   * Backtests one of this chart's strategies over other bars (a date range): its code, inputs and
+   * properties as on the chart, in a worker of its own (the chart's keeps running), without plots.
+   * → the engine's result (its `strategy` is the report).
+   */
+  backtestBars(id, bars, { timeoutMs } = {}) {
+    const entry = this.live.get(id);
+    const script = entry && scriptStore.get(entry.inst.scriptId);
+    if (!script) return Promise.reject(new Error(t('chart.err.scriptDeleted')));
+    if (script.community && !canRunCommunity()) return Promise.reject(new Error(t('chart.err.communityDesktopOnly')));
+    return engine().run(script.code, bars, entry.inst.params,
+      { tfSec: this.tf.sec, symbol: this.state.symbol, strategy: entry.inst.strategy, noPlots: true },
+      `range:${entry.inst.scriptId}`, { timeoutMs });
   }
 
   // --- rebuild everything ------------------------------------------------------------
@@ -1098,12 +1257,24 @@ export class ChartView {
     this.hooks.onChange?.(this);
   }
 
+  /** Hides or shows every indicator and strategy at once (issue #19); each keeps its own eye. */
+  setAllIndicatorsHidden(hidden) {
+    for (const entry of this.live.values()) {
+      setHiddenFlag(entry.inst, hidden);
+      applyEntryVisibility(entry);
+    }
+    this.buildLegend();
+    this.hooks.onChange?.(this);
+  }
+
   removeIndicator(id) {
     const entry = this.live.get(id);
     if (!entry) return;
     this.removeIndicatorSeries(entry);
     this.state.indicators = this.state.indicators.filter((i) => i.id !== id);
     this.scriptBenchmarks.prune();
+    if (this.state.activeStrategy === id) this.state.activeStrategy = null; // the last one left takes its place
+    this.applyStrategyFocus();
     if (settings.view === this) closeSettings();
     this.buildLegend();
     this.hooks.onChange?.(this);
@@ -1112,6 +1283,9 @@ export class ChartView {
   setTool(tool) { this.drawings.setTool(tool); }
   cancelDrawing() { return this.drawings.cancel(); }
   deleteSelectedDrawing() { return this.drawings.deleteSelected(); }
+  duplicateSelectedDrawing() { return this.drawings.duplicateSelected(); }
+  undoDrawing() { return this.drawings.undo(); }
+  redoDrawing() { return this.drawings.redo(); }
   clearDrawings() { this.drawings.clearAll(); }
 
   setActive(on) { this.el.classList.toggle('active', on); }
@@ -1329,6 +1503,11 @@ export class ChartView {
     this.feed?.close();
     this.feed = null;
     if (settings.view === this) closeSettings();
+    this.q('.hist-ask').hidden = true;
+    this.q('.hist-hint').hidden = true;
+    this.historyEnd = null;
+    this.histAsk = null;
+    this.histDeclined = false;
     this.q('.overlay.loading').hidden = false;
     this.showError(null);
     this.setStatus('connecting');
@@ -1343,19 +1522,26 @@ export class ChartView {
       if (!res.bars?.length) throw new Error(t('chart.err.noData'));
       this.meta = { tzOffset: 0, ...res.meta };
       let bars = res.bars;
-      if (this.replay) {
+      let windowMore = null;
+      if (this.replay && f.loadWindow && bars[0].time - (this.meta.tzOffset || 0) > this.replay.clock) {
+        // Replaying far back (another timeframe): a window of downloaded history around that moment.
+        const w = await f.loadWindow(this.replay.clock + (this.meta.tzOffset || 0) - 300 * tf.sec).catch(() => null);
+        if (gen !== this.loadGen) { f.close(); return; }
+        if (w?.bars.length) { bars = w.bars; windowMore = w.more; }
+      }
+      if (this.replay && windowMore == null) {
         // Replaying: fetch older candles until the replay's date is covered (a lower timeframe
         // starts with less history), then continue at that moment.
         const tz = this.meta.tzOffset || 0;
         for (let k = 0; k < 25 && f.canLoadMore && bars[0].time - tz + tf.sec > this.replay.clock; k++) {
-          const older = await f.loadOlder(bars[0].time).catch(() => []);
+          const older = await f.loadOlder(bars[0].time, { from: this.replay.clock + tz - 300 * tf.sec }).catch(() => []);
           if (gen !== this.loadGen) { f.close(); return; }
           if (!older.length) break;
           bars = older.concat(bars);
         }
       }
       this.bars = bars;
-      if (this.replay) this.resumeReplayOn(bars);
+      if (this.replay) { this.resumeReplayOn(bars); if (this.replay) this.replay.more = !!windowMore; }
       this.feed = f;
       this.main.applyOptions({ priceFormat: this.priceFormat() });
       for (const entry of this.live.values()) {
@@ -1396,24 +1582,117 @@ export class ChartView {
     }
   }
 
-  async loadOlder() {
+  /**
+   * Prepends older bars (from: a chart time to reach, for a replay). Downloaded history that would be a
+   * big download comes back as the feed's pendingAsk: scrolling asks once (only when automatic downloads
+   * are off; small ones just happen), a replay's date asks in replayToDate.
+   */
+  loadOlder(opts) {
+    // One at a time: each starts from the oldest bar the one before it left (a load ahead of the
+    // scroll and a replay's search for its date could otherwise fetch the same bars twice).
+    const run = (this.olderQueue || Promise.resolve()).catch(() => 0).then(() => this.loadOlderNow(opts));
+    this.olderQueue = run;
+    return run;
+  }
+
+  async loadOlderNow({ from = null } = {}) {
+    if (this.destroyed || !this.bars.length) return 0;
     this.loadingOlder = true;
     const f = this.feed, gen = this.loadGen;
+    const note = setTimeout(() => { if (gen === this.loadGen) this.q('.hist-loading').hidden = false; }, 400);
+    let added = 0;
     try {
-      const older = await f.loadOlder(this.bars[0].time);
-      if (gen !== this.loadGen || this.feed !== f || !older.length) return 0;
+      const first = this.bars[0].time;
+      const older = (await f.loadOlder(first, { from })).filter((b) => b.time < first);
+      if (gen === this.loadGen && from == null && f.pendingAsk && !this.histDeclined) this.askHistory(f.pendingAsk, { resume: () => this.loadOlder() });
+      // The short history Yahoo keeps for a US stock ran out (the bar saying so waits for its oldest bar to be on screen).
+      if (gen === this.loadGen && from == null && !older.length && f.alpacaHint) { this.historyEnd = 'alpaca'; this.syncAlpacaHint(); }
+      if (gen !== this.loadGen || this.feed !== f || this.destroyed || !older.length || this.bars[0].time !== first) return 0;
       this.bars = older.concat(this.bars);
       if (this.replay) {
         this.replay.all = older.concat(this.replay.all);
         this.replay.idx += older.length;
       }
       this.renderAll(false); // the chart keeps its scroll position when data is prepended
-      return older.length;
+      added = older.length;
+      return added;
     } catch (e) {
       console.warn('Could not load older bars:', e);
       return 0;
     } finally {
+      clearTimeout(note);
+      this.q('.hist-loading').hidden = true;
       this.loadingOlder = false;
+      // Scrolling: still near the oldest bar (a fast scroll, a wide zoom)? Load the next ones too.
+      if (added && from == null && gen === this.loadGen) setTimeout(() => this.loadOlderAhead(), 0);
+    }
+  }
+
+  /**
+   * Scrolling back: older bars start loading while the oldest one is still three screens away (at least
+   * 1,000 bars; a freshly opened chart so loads its next page in the background), so they're in before
+   * the user gets to the edge, from whichever source. Stocks on the static website wait for the edge:
+   * each of their pages costs Twelve Data credits.
+   */
+  loadOlderAhead(range = null) {
+    if (this.destroyed || this.loadingOlder || !this.feed?.canLoadMore || !this.bars.length) return;
+    const r = range || this.chart.timeScale().getVisibleLogicalRange();
+    if (!r) return;
+    const ahead = this.feed.server === false ? 40 : Math.max(1000, 3 * (r.to - r.from));
+    if (r.from < ahead) this.loadOlder();
+  }
+
+  /**
+   * The "a free Alpaca key gives years more" bar: once the short history Yahoo keeps for a US stock has
+   * run out, while its oldest bar is on screen (not when the next bars are only being fetched ahead),
+   * outside a replay, and unless it was closed for this chart. It goes away when scrolled clear of the start.
+   */
+  syncAlpacaHint(range = null) {
+    if (this.destroyed) return;
+    const box = this.q('.hist-hint');
+    const r = range || (this.bars.length ? this.chart.timeScale().getVisibleLogicalRange() : null);
+    const can = this.historyEnd === 'alpaca' && !this.replay && !!r && !alpacaHintClosed.has(`${this.state.symbol}|${this.tf.id}`);
+    if (box.hidden && can && r.from <= 2) {
+      box.querySelector('.ha-text').textContent = t('hist.alpacaHint', { symbol: this.ticker, tf: this.tf.id });
+      box.hidden = false;
+    } else if (!box.hidden && (!can || r.from > 40)) box.hidden = true;
+  }
+
+  /** The Alpaca key was added or removed: a stock chart whose history ran out may go further now. */
+  alpacaKeyChanged() {
+    this.historyEnd = null;
+    this.q('.hist-hint').hidden = true;
+    const f = this.feed;
+    if (!f?.history || !('server' in f)) return; // stocks only (Yahoo's feed)
+    f.canLoadMore = true;
+    f.alpacaHint = false;
+    this.loadOlderAhead();
+  }
+
+  /**
+   * A download that would be big: asked on the chart, without blocking it. Yes: it runs in the
+   * background (with the downloads indicator) and resume() follows when it's done, if the chart
+   * still shows the same thing. No: noThanks(), and scrolling won't ask again for this chart.
+   */
+  askHistory(ask, { resume = null, noThanks = null } = {}) {
+    const box = this.q('.hist-ask');
+    box.querySelector('.ha-text').textContent = t('hist.ask', { size: formatBytes(ask.bytes, locale), symbol: this.ticker, tf: this.tf.id });
+    box.hidden = false;
+    this.histAsk = { ask, resume, noThanks, symbol: this.state.symbol, tf: this.tf.id };
+  }
+
+  async answerHistory(yes) {
+    const a = this.histAsk;
+    this.histAsk = null;
+    this.q('.hist-ask').hidden = true;
+    if (!a) return;
+    if (!yes) { this.histDeclined = true; a.noThanks?.(); return; }
+    try {
+      const { id } = await startDownload(a.symbol, a.tf, a.ask.from);
+      const state = await whenDownloaded(id);
+      if (state === 'done' && this.state.symbol === a.symbol && this.tf.id === a.tf) a.resume?.();
+    } catch (e) {
+      this.hooks.onReplay?.(this, 'notice', e.message);
     }
   }
 
@@ -1439,8 +1718,14 @@ export class ChartView {
     this.flushTimer = null;
     this.dirtyFrom = Infinity;
     if (this.state.chartType === 'heikin') this.ha = heikinAshi(this.bars);
+    if (resetView) this.dataGen = (this.dataGen || 0) + 1; // other bars altogether (symbol, timeframe, a replay's window)
     this.main.setData(this.bars.map((_, i) => this.mainPoint(i)));
-    for (const entry of this.live.values()) this.computeAndSet(entry);
+    for (const entry of this.live.values()) {
+      // A script's lines hold the old bars until its worker answers. Cleared now, or their times stay on
+      // the time scale next to the new ones, and the view jumps when they're replaced.
+      if (resetView && entry.script) for (const { api } of entry.series) api.setData([]);
+      this.computeAndSet(entry);
+    }
     for (const e of this.compareEntries.values()) this.renderCompare(e);
     this.seriesLen = this.bars.length;
     this.drawings.setBars(this.bars);
@@ -1677,11 +1962,69 @@ export class ChartView {
     const target = value ? Date.parse(`${value}:00Z`) / 1000 : NaN;
     if (!Number.isFinite(target)) return;
     const gen = this.loadGen;
+    const from = target - 300 * this.tf.sec; // some history before the replay's start
+    // Further back than the chart: with downloaded history, play from a window around the date (only
+    // the months there download), filled in as the replay goes on.
+    if (this.bars[0].time > target && this.feed?.loadWindow) {
+      const w = await this.feed.loadWindow(from).catch(() => null);
+      if (gen !== this.loadGen || !this.replayPick) return;
+      if (w?.bars.length) { this.startWindowReplay(w, target); return; }
+      if (this.feed.pendingAsk) {
+        this.askHistory(this.feed.pendingAsk, {
+          resume: () => { if (this.replayPick) this.replayToDate(value); },
+          noThanks: () => { if (this.replayPick) this.replayAtOrOldest(target); },
+        });
+        return;
+      }
+    }
     for (let k = 0; k < 15 && this.feed?.canLoadMore && this.bars[0].time > target; k++) {
-      if (!(await this.loadOlder())) break;
+      if (!(await this.loadOlder({ from }))) break;
       if (gen !== this.loadGen || !this.replayPick) return; // cancelled meanwhile
     }
     if (gen !== this.loadGen || !this.replayPick) return;
+    if (this.bars[0].time > target && this.feed?.pendingAsk) {
+      // That far back is a big download: ask. Yes: start there once it's in; no: from the oldest bar loaded.
+      this.askHistory(this.feed.pendingAsk, {
+        resume: () => { if (this.replayPick) this.replayToDate(value); },
+        noThanks: () => { if (this.replayPick) this.replayAtOrOldest(target); },
+      });
+      return;
+    }
+    this.replayAtOrOldest(target);
+  }
+
+  /** A replay from a window of history (w: { bars, more } from feed.loadWindow) at target, or its first bar. */
+  startWindowReplay(w, target) {
+    clearInterval(this.replay?.timer);
+    this.replay = null;
+    this.bars = w.bars;
+    this.renderAll(true);
+    let i = this.indexAtOrBefore(target);
+    if (i < 0) { this.hooks.onReplay?.(this, 'notice', t('chart.replay.tooFarBack')); i = 0; }
+    this.startReplay(i, w.bars);
+    this.replay.more = w.more;
+  }
+
+  /** A window replay running low: fetch the next window (in the background) and add it. */
+  topUpReplay() {
+    const r = this.replay;
+    if (!r?.more || r.fetching || !this.feed?.loadWindow) return;
+    r.fetching = true;
+    const f = this.feed;
+    const last = r.all[r.all.length - 1].time;
+    f.loadWindow(last + this.tf.sec)
+      .then((w) => {
+        if (this.replay !== r || this.feed !== f || !w) return;
+        r.all = r.all.concat(w.bars.filter((b) => b.time > last));
+        r.more = w.more && w.bars.length > 0;
+        this.syncReplayBar();
+      })
+      .catch(() => { r.more = false; })
+      .finally(() => { r.fetching = false; });
+  }
+
+  /** Starts a replay at the bar at or before target, or at the oldest one (saying so) when it's further back. */
+  replayAtOrOldest(target) {
     let i = this.indexAtOrBefore(target);
     if (i < 0) {
       this.hooks.onReplay?.(this, 'notice', t('chart.replay.tooFarBack'));
@@ -1691,8 +2034,7 @@ export class ChartView {
   }
 
   /** Replays from candle i: candles after it are hidden until played. */
-  startReplay(i) {
-    const all = this.replay?.all || this.bars;
+  startReplay(i, all = this.replay?.all || this.bars) {
     if (!all.length) return;
     clearInterval(this.replay?.timer);
     const speed = this.replay?.speed || 1;
@@ -1717,7 +2059,9 @@ export class ChartView {
   replayStep() {
     const r = this.replay;
     if (!r || this.replayPick || !this.feed) return false;
+    if (r.more && r.all.length - r.idx < 500) this.topUpReplay();
     if (r.idx >= r.all.length - 1) {
+      if (r.more) return true; // the next window is on its way: wait for it
       this.pauseReplay();
       this.hooks.onReplay?.(this, 'end');
       return false;
@@ -1737,7 +2081,7 @@ export class ChartView {
   playReplay() {
     const r = this.replay;
     if (!r || r.playing || this.replayPick || !this.feed) return;
-    if (r.idx >= r.all.length - 1) { this.hooks.onReplay?.(this, 'end'); return; }
+    if (r.idx >= r.all.length - 1 && !r.more) { this.hooks.onReplay?.(this, 'end'); return; }
     r.playing = true;
     r.timer = setInterval(() => { if (!this.replayStep()) this.pauseReplay(); }, 1000 / r.speed);
     this.syncReplayBar();
@@ -1773,7 +2117,7 @@ export class ChartView {
     bar.querySelector('.rp-time').textContent = d
       ? `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}${this.tf.daily ? '' : ` ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`}`
       : '';
-    bar.querySelector('[data-rp="step"]').disabled = r.idx >= r.all.length - 1;
+    bar.querySelector('[data-rp="step"]').disabled = r.idx >= r.all.length - 1 && !r.more;
   }
 
   /** Leaves the replay and reloads the live chart. */
@@ -1932,6 +2276,27 @@ export class ChartView {
   }
 
   // --- legend ------------------------------------------------------------------
+  toggleIndicatorLegend() {
+    if (!this.state.indicators.length) return;
+    this.state.indicatorLegendCollapsed = !this.state.indicatorLegendCollapsed;
+    this.updateIndicatorLegend();
+    this.hooks.onChange?.(this);
+  }
+
+  /** Only the labels collapse: series, indicator visibility and calculations stay untouched. */
+  updateIndicatorLegend() {
+    const collapsed = this.state.indicatorLegendCollapsed;
+    const button = this.q('.lg-toggle');
+    const count = this.state.indicators.filter((i) => !this.offChartIds?.has(i.id)).length; // strategies not on the chart don't count
+    this.el.classList.toggle('indicators-collapsed', collapsed);
+    button.hidden = count === 0;
+    button.setAttribute('aria-expanded', String(!collapsed));
+    button.title = t(collapsed ? 'chart.legendExpand' : 'chart.legendCollapse', { n: count });
+    button.setAttribute('aria-label', button.title);
+    button.querySelector('span').hidden = !collapsed;
+    button.querySelector('span').textContent = String(count);
+  }
+
   updateTitle() {
     const m = this.meta;
     const ticker = this.ticker;
@@ -1961,6 +2326,7 @@ export class ChartView {
       e.row = row;
     }
     for (const entry of this.live.values()) {
+      if (entry.offChart) { entry.row = null; entry.paneLegend = null; continue; } // a strategy not on the chart (activeStrategy)
       const row = document.createElement('div');
       const hidden = isHidden(entry.inst);
       const customPanel = hidden ? '' : dashboardHtml(entry.dashboard, esc);
@@ -1986,6 +2352,16 @@ export class ChartView {
         entry.paneLegend = wrap;
       }
     }
+    this.updateIndicatorLegend();
+    // One eye for all of them (issue #19), once there are two or more: hides all while any is shown.
+    const all = this.q('.lg-all');
+    const entries = [...this.live.values()].filter((e) => !e.offChart);
+    const anyShown = entries.some((e) => !isHidden(e.inst));
+    all.hidden = entries.length < 2;
+    all.innerHTML = anyShown ? ICON_EYE : ICON_EYE_OFF;
+    all.title = t(anyShown ? 'chart.indHideAll' : 'chart.indShowAll');
+    all.setAttribute('aria-label', all.title);
+    all.setAttribute('aria-pressed', String(anyShown));
     this.updateLegend(this.lastCrosshair);
     requestAnimationFrame(() => this.positionPaneLegends());
   }
@@ -2043,10 +2419,14 @@ export class ChartView {
         color = color.replace(/,\s*[\d.]+\)$/, ', 1)'); // legend text is always opaque
         return `<b style="color:${color}">${this.formatIndicator(entry.def, v)}</b>`;
       }).join('');
-      const s = entry.report?.summary;
+      // A strategy's numbers: on the chart's bars, or of the date-range test the tester shows (with its dates).
+      const rg = entry.report ? this.rangeShown(entry) : null;
+      const s = (rg ? rg.report : entry.report)?.summary;
       if (s) {
         const pct = s.netProfitPct;
-        html += `<span class="lg-strat">${t('chart.stratTrades', { n: s.trades })} · <b class="${pct >= 0 ? 'up' : 'down'}">${pct >= 0 ? '+' : ''}${fixed(pct, 2)}%</b></span>`;
+        const day = (sec) => new Date(sec * 1000).toISOString().slice(0, 10);
+        const span = rg ? ` · ${esc(t('st.range.span', { from: day(rg.start), to: day(rg.end) }))}` : '';
+        html += `<span class="lg-strat">${t('chart.stratTrades', { n: s.trades })} · <b class="${pct >= 0 ? 'up' : 'down'}">${pct >= 0 ? '+' : ''}${fixed(pct, 2)}%</b>${span}</span>`;
       }
       entry.row.querySelector('.lg-vals').innerHTML = html;
     }
@@ -2072,6 +2452,7 @@ export class ChartView {
         return `<select data-param="${key}">${(p.options || []).map((o) => `<option value="${esc(o)}"${o === v ? ' selected' : ''}>${esc(optionLabel(p, o))}</option>`).join('')}</select>`;
       }
       if (p.type === 'bool') return `<input type="checkbox" data-param="${key}"${v ? ' checked' : ''}>`;
+      if (p.type === 'color') return `<input type="color" data-param="${key}" value="${esc(coerceParam(v, p))}">`;
       if (p.type === 'text') return `<input type="text" data-param="${key}" value="${esc(v)}">`;
       return `<input type="number" data-param="${key}" value="${esc(v)}" min="${esc(p.min)}" max="${esc(p.max)}" step="${esc(p.step)}">`;
     };
@@ -2103,6 +2484,7 @@ export class ChartView {
       if (!spec) return;
       let v;
       if (spec.type === 'bool') v = t.checked;
+      else if (spec.type === 'color') v = coerceParam(t.value, spec);
       else if (spec.type === 'select' || spec.type === 'text') v = t.value.slice(0, LIMITS.text);
       else {
         v = Number(t.value);
@@ -2111,7 +2493,8 @@ export class ChartView {
       }
       entry.inst.params[spec.key] = v;
       if (this.bars.length) this.computeAndSet(entry);
-      entry.row.querySelector('.lg-name').textContent = this.entryLabel(entry);
+      const name = entry.row?.querySelector('.lg-name');
+      if (name) name.textContent = this.entryLabel(entry);
     } else if (t.dataset.color) {
       entry.inst.colors = { ...entry.inst.colors, [t.dataset.color]: t.value };
       entry.series.find((x) => x.plot.key === t.dataset.color)?.api.applyOptions({ color: t.value });

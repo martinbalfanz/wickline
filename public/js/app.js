@@ -14,6 +14,7 @@ import {
   setPreset, setColor, resetColors,
 } from './theme.js';
 import { TOOLS, MAGNET_MODES } from './drawings.js';
+import { FavoriteToolsState, FavoriteToolsBar } from './favorite-tools.js';
 import { SymbolSearch } from './search.js';
 import { QuoteList } from './quote-list.js';
 import { cleanList, isSection, sectionName, symbolsOf, addSection, renameSection, removeSection, moveEntry } from './watchlist.js';
@@ -30,6 +31,7 @@ import {
 import { settings, apiUrl, dataMode } from './env.js';
 import { tdCheckKey } from './twelvedata.js';
 import { checkForUpdate } from './update.js';
+import { initHistoryUI, openHistorySettings } from './history-ui.js';
 import { Screener } from './screener.js';
 import { NewsPanel } from './news.js';
 import { TradingPanel } from './trading.js';
@@ -186,6 +188,7 @@ function createView(state) {
       trading.onViewChange(x);
     },
     onStrategy: (x, entry) => tester.onResult(x, entry),
+    onAlpacaKey: () => openAlpacaKey(),
     onStatus: (x) => { if (x === activeView) syncStatus(); },
     onUpdate: (x) => { if (x === activeView) syncTitle(); trading.onChartUpdate(x); },
     onReplay: (x, event, payload) => {
@@ -569,7 +572,25 @@ function syncDataMode() {
 $('#set-lang').innerHTML = `<option value="">${esc(t('app.set.langSystem'))}</option>`
   + LANGUAGES.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join('');
 
+/** Settings, at the Alpaca key (the history section appears once the app's server has answered). */
+async function openAlpacaKey() {
+  openSettings();
+  for (let k = 0; k < 30 && $('#set-history').hidden; k++) await new Promise((r) => setTimeout(r, 100));
+  const input = $('#set-alpaca-id');
+  if ($('#set-history').hidden || !input) return;
+  input.scrollIntoView({ block: 'center' });
+  input.focus();
+}
+
+// A key added or removed (history-ui.js): stock charts whose history ran out try again, and the
+// Strategy Tester's date ranges are tested again with it.
+window.addEventListener('wickline:alpaca', () => {
+  for (const v of views) v.alpacaKeyChanged();
+  tester.resetRanges();
+});
+
 function openSettings() {
+  openHistorySettings(); // downloaded history: only with the app's own server
   $('#set-lang').value = savedLang() ?? '';
   $('#set-td-key').value = settings.tdKey;
   $('#set-td-rate').value = settings.tdRate;
@@ -577,6 +598,14 @@ function openSettings() {
   $('#set-status').textContent = '';
   $('#set-updates-row').hidden = !IS_DESKTOP;
   $('#set-updates').checked = store.get('updateCheck', true) !== false;
+  // The running version, for bug reports (the desktop app and `npm start`; a static site has no server to ask).
+  const ver = $('#set-version');
+  ver.hidden = true;
+  if (modeNow === 'server') {
+    fetch(apiUrl('api/health')).then((r) => r.json()).then((j) => {
+      if (j?.version) { ver.textContent = t('app.set.version', { version: j.version }); ver.hidden = false; }
+    }).catch(() => {});
+  }
   $('#set-status').className = 'form-note set-status';
   // The Twelve Data key is only for the static website; with a server (the desktop app, `npm start`) nothing needs a key.
   const isStatic = modeNow !== 'server';
@@ -837,6 +866,21 @@ const toolMenu = $('#tool-menu');
 const groupTool = store.get('toolGroups', {});
 const currentOf = (g) => (g.tools.includes(groupTool[g.id]) ? groupTool[g.id] : g.tools[0]);
 const toolTitle = (id) => `${TOOLS[id].label}${TOOL_KEYS[id] ? ` (${TOOL_KEYS[id]})` : ''}`;
+const favoriteTools = new FavoriteToolsState();
+const favoriteBar = new FavoriteToolsBar(chartsEl, { state: favoriteTools, icons: TOOL_ICONS, titleOf: toolTitle, onSelect: selectTool });
+favoriteTools.onChange((kind) => { if (kind === 'tools') syncFavoriteButtons(); });
+
+function syncFavoriteButtons() {
+  for (const button of toolMenu.querySelectorAll('[data-favorite]')) {
+    const id = button.dataset.favorite;
+    const on = favoriteTools.has(id);
+    const title = t(on ? 'draw.favorites.remove' : 'draw.favorites.add', { tool: TOOLS[id].label });
+    button.classList.toggle('on', on);
+    button.setAttribute('aria-pressed', String(on));
+    button.setAttribute('aria-label', title);
+    button.title = title;
+  }
+}
 
 function renderToolbar() {
   $('#toolbar').innerHTML = TOOL_GROUPS.map((g) => {
@@ -853,6 +897,7 @@ function renderToolbar() {
 
 function setToolUI(tool) {
   document.querySelectorAll('#toolbar [data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === tool));
+  favoriteBar.setActive(tool);
   for (const v of views) v.chartEl.classList.toggle('drawing', v === activeView && tool !== 'cursor');
 }
 
@@ -881,7 +926,11 @@ $('#toolbar').addEventListener('click', (e) => {
   if (!b || !activeView) return;
   if (b.dataset.more) {
     const g = TOOL_GROUPS.find((x) => x.id === b.dataset.more);
-    toolMenu.innerHTML = g.tools.map((id) => `<button class="layout-opt" data-pick="${id}">${TOOL_ICONS[id]}<span>${TOOLS[id].label}</span><kbd>${TOOL_KEYS[id] || ''}</kbd></button>`).join('');
+    toolMenu.innerHTML = g.tools.map((id) => `<div class="tool-menu-row">
+      <button class="layout-opt" data-pick="${id}">${TOOL_ICONS[id]}<span>${TOOLS[id].label}</span><kbd>${TOOL_KEYS[id] || ''}</kbd></button>
+      <button type="button" class="tool-favorite" data-favorite="${id}"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg></button>
+    </div>`).join('');
+    syncFavoriteButtons();
     openMenu(toolMenu, b.closest('.tool-group'), { side: true });
     return;
   }
@@ -893,6 +942,8 @@ $('#toolbar').addEventListener('click', (e) => {
   }
 });
 toolMenu.addEventListener('click', (e) => {
+  const star = e.target.closest('[data-favorite]');
+  if (star) { e.stopPropagation(); favoriteTools.toggle(star.dataset.favorite); return; }
   const b = e.target.closest('[data-pick]');
   if (!b) return;
   toolMenu.hidden = true;
@@ -1048,7 +1099,7 @@ const editor = new ScriptEditor({ getView: () => activeView, toast });
 $('#ed-btn').addEventListener('click', () => editor.toggle());
 
 const tester = new StrategyTester({
-  getView: () => activeView, toast,
+  getView: () => activeView, toast, alpacaKey: () => openAlpacaKey(),
   browseStrategies: () => { indCat = 'Community'; setCommunityView({ kind: 'strategy' }); openIndicators(); },
 });
 onAppearanceChange(() => tester.applyTheme());
@@ -1390,6 +1441,13 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if ((e.key === 'Delete' || e.key === 'Backspace') && activeView.deleteSelectedDrawing()) { e.preventDefault(); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'd' && activeView.duplicateSelectedDrawing()) { e.preventDefault(); return; }
+  // Drawings: undo Ctrl+Z, redo Ctrl+Y or Ctrl+Shift+Z (Cmd on a Mac). In a text box they stay the box's own.
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    const k = e.key.toLowerCase();
+    if (k === 'z' && !e.shiftKey && activeView.undoDrawing()) { e.preventDefault(); return; }
+    if (((k === 'z' && e.shiftKey) || (k === 'y' && !e.shiftKey)) && activeView.redoDrawing()) { e.preventDefault(); return; }
+  }
   if (activeView.replay && !activeView.replayPick && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (e.key === 'ArrowRight') { activeView.pauseReplay(); activeView.replayStep(); e.preventDefault(); return; }
     if (e.key === 'ArrowDown') { activeView.toggleReplayPlay(); e.preventDefault(); return; }
@@ -1465,7 +1523,32 @@ async function updateCheck() {
   $('#update-link').href = rel.url;
   box.hidden = false;
   $('#update-dismiss').onclick = () => { store.set('updateDismissed', rel.version); box.hidden = true; };
+  selfUpdate(rel);
+}
+
+// The installed Windows app and the Linux AppImage update themselves (desktop/updater.mjs): the notice
+// downloads the new version, then offers a restart (closing the app installs it too). Elsewhere, or
+// if that fails, it stays a link to the release.
+let selfRel = null;
+async function selfUpdate(rel) {
+  const d = window.wicklineDesktop;
+  if (selfRel || !d?.canSelfUpdate || !(await d.canSelfUpdate().catch(() => false))) return;
+  selfRel = rel;
+  const link = $('#update-link');
+  const asLink = () => { link.textContent = t('upd.available', { version: rel.version }); link.href = rel.url; link.target = '_blank'; link.onclick = null; };
+  d.onUpdateStatus((s) => {
+    if (s.state === 'downloading') link.textContent = t('upd.downloading', { version: s.version || rel.version, pct: s.percent ?? 0 });
+    else if (s.state === 'ready') {
+      link.textContent = t('upd.ready', { version: s.version || rel.version });
+      link.href = '#';
+      link.removeAttribute('target');
+      link.onclick = (e) => { e.preventDefault(); d.installUpdate(); };
+    } else if (s.state === 'error' || s.state === 'none') { asLink(); selfRel = null; }
+  });
+  d.downloadUpdate().catch(() => { asLink(); selfRel = null; });
 }
 setTimeout(updateCheck, 5000);
+// Downloaded history: the downloads indicator in the status bar (js/history-ui.js).
+if (!POPOUT) initHistoryUI({ openSettings });
 setInterval(updateCheck, 12 * 3600 * 1000);
 $('#set-updates').addEventListener('change', (e) => { store.set('updateCheck', e.target.checked); updateCheck(); });

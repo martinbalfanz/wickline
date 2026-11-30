@@ -6,6 +6,7 @@ A free, open-source charting platform.
 - Live crypto, stocks, ETFs, indices, forex and futures, on any timeframe (2m, 45m, 3H…).
 - Option chains with Greeks for US stocks, ETFs, Bitcoin and Ether.
 - 100 built-in indicators, plus your own indicators and strategies written in JavaScript, with backtesting.
+- **Collapsible indicator legend:** click the small up arrow below a chart's indicator labels to collapse its overlay and pane labels; click the down arrow and count to expand. Indicators keep drawing and updating. Each chart remembers its own choice across symbols, timeframes, layouts and restarts. The button also works with Tab, Enter and Space.
 - Drawing tools, price alerts and multi-chart layouts.
 - A community library: publish your scripts for everyone, and add other people's with one click.
 - No account, no API keys, no subscription.
@@ -24,7 +25,7 @@ A free, open-source charting platform.
   - Every pair on Binance (3,000+), Binance Futures (800+), Coinbase (500+), Bybit and OKX (spot and perpetuals, 500 to 1,200 each).
 - **Curated lists:** 283 hand-picked instruments in 12 groups (world indices, European and Asian stocks, forex, commodities, futures, bond yields…).
 - **Live screeners:** top gainers, losers, most active, trending, and more.
-- **Symbol search:** one box searches every source at once (stocks, funds, indices, forex, futures and every crypto exchange). Each result shows its exchange and where its data comes from (Yahoo, Binance, Binance Futures, Coinbase, Bybit, OKX).
+- **Symbol search:** one box searches every source at once (stocks, funds, indices, forex, futures and every crypto exchange). Each result shows its exchange and where its data comes from (Yahoo, Binance, Binance Futures, Coinbase, Bybit, OKX). Forex-style metal codes work too: XAUUSD and XAGUSD find gold and silver futures.
 - **Network proxy** for places where Yahoo, Binance or GitHub are blocked: the desktop app uses your system proxy, or an HTTP or SOCKS5 proxy you set (Clash, v2rayN…). Every data source, news and the update check go through it, and a change applies at once. See [Using a proxy](#using-a-proxy).
 
 **Screener: find stocks to trade**
@@ -106,7 +107,7 @@ A free, open-source charting platform.
   - **Volume:** Volume, OBV, A/D, CMF, Chaikin Oscillator, PVT, Volume Oscillator, Klinger, Ease of Movement, Negative and Positive Volume Index, PVO, Volume-Weighted MACD.
   - **Volatility:** ATR, Historical Volatility, BB Width, Standard Deviation, ATR %, Chaikin Volatility, Ulcer Index, Mass Index, Relative Volatility Index.
 - Shaded bands and clouds; every setting and color is editable.
-- **Hide without removing:** the eye button next to an indicator in the legend hides everything it draws (lines, bands, markers, trade lines) and brings it back with the same settings.
+- **Hide without removing:** the eye button next to an indicator in the legend hides everything it draws (lines, bands, markers, trade lines) and brings it back with the same settings. With two or more indicators, the eye next to the symbol hides or shows them all at once.
 - **Your own indicators in JavaScript**, with a built-in editor. See [below](#writing-your-own-indicators).
 - **Community scripts:** browse indicators and strategies other traders published (Indicators → **Community**), sort by most liked or newest, and add one to your chart with a click. Publish your own from the script editor. See [Sharing scripts](#sharing-scripts-with-everyone).
 
@@ -118,10 +119,13 @@ A free, open-source charting platform.
   - Performance table split into long and short.
   - List of trades: click a trade to see it on the chart, or export to CSV.
   - Editable properties: capital, order size, commission, slippage, pyramiding, fill timing.
-- **On the chart:** entry and exit markers, plus a line from each entry to its exit.
+  - **Date range:** test on the chart's bars (live), or pick **From / To** and press **Run**. History this computer doesn't have downloads first, with its progress; then the test runs over every bar of the range (a year of 1-minute bars is over 500,000). Switching the chart's timeframe or symbol, or the strategy, tests the same dates there.
+  - **Several strategies:** add as many as you like; the chart shows one at a time, and the tester's list switches between them.
+- **On the chart:** entry and exit markers, plus a line from each entry to its exit. With a date range, the chart shows that test's trades and numbers, the same as the tester.
 
 **Bar replay and paper trading**
 - **Back to now:** scrolled back in history, the » button in the corner of the chart brings the latest candle back into view.
+- **Deeper history:** scroll back or replay further than a chart first loads (desktop app and `npm start`). See [Downloaded history](#downloaded-history).
 - **Bar replay:** go back to any point in history and replay the chart candle by candle.
   - Start from a candle you click, a date, or a random point.
   - Step one candle at a time, or play at 0.5× to 10× (candles per second).
@@ -142,8 +146,10 @@ A free, open-source charting platform.
   - **Shapes & text:** rectangle, parallel channel, text.
   - **Arrow symbols:** up and down arrows with an optional label (a count, a note…) and an adjustable size; the label and the arrow scale together.
   - **Analysis:** Fibonacci retracement, measure, long position, short position (click the entry, then the target; or click twice in one spot for a ready-made one).
-- **Editing:** drag drawings and their handles. Change colors from the drawing's toolbar, and hide the labels of a position or anchored VWAP there too.
-- **Exact values:** double-click a drawing (or press the pencil in its toolbar) to type the price and date of each of its points, the entry, target and stop of a position, and a label for a line, level or rectangle.
+- **Editing:** drag drawings and their handles. Change colors from the drawing's toolbar, and hide the labels of a position or anchored VWAP there too. Duplicate a drawing (`Ctrl+D`), or lock it so it can't be dragged by accident (it can still be edited and deleted).
+- **Undo / redo:** `Ctrl+Z` takes back the last change to a chart's drawings (placing, moving, resizing, restyling, deleting, clearing all), `Ctrl+Y` or `Ctrl+Shift+Z` puts it back. Each chart keeps the last 100 steps per symbol while the app is open.
+- **Favorite drawing tools:** star a tool in its menu to add it to a floating bar, in the order you star them. Click an icon to draw, or drag the grip to move the bar within the chart area. A long bar scrolls horizontally (the mouse wheel works too). Favorites and the bar's position are saved and shared with pop-out windows; unstar the last tool to hide the bar.
+- **Exact values:** double-click a drawing (or press the pencil in its toolbar) to type the price and date of each of its points, the entry, target and stop of a position, and a label for a line, level or rectangle, placed at its left, middle or right.
 - **Magnet:** the magnet button in the drawing toolbar cycles **off → weak → strong**. Weak snaps a point you place or drag to the bar's open, high, low or close when the pointer is close to it; strong always snaps to the nearest of the four. A ring shows where it is snapping.
 - **Fib retracement settings:** the gear on a selected Fib opens its levels and options. Change a level's number (0.5 is 50%; "50%" works too), color, or turn it off; add or remove levels; show or hide the trend line, level numbers, prices and the background; extend the lines to the left or right; and space the levels on a log scale.
 - **Line style:** a selected trend line, ray, extended line, arrow, channel or level line can be solid, dashed or dotted, and any thickness from 1 to 20 px, from the drawing's toolbar.
@@ -165,10 +171,12 @@ A free, open-source charting platform.
 
 | Your computer | File |
 | --- | --- |
-| **Windows** (almost every PC) | `Wickline-for-Windows-Portable-x.y.z.exe` (no install, just run it), or the installer `Wickline-for-Windows-Setup-x.y.z.exe` (adds a Start menu entry) |
+| **Windows** (almost every PC) | `Wickline-for-Windows-Portable-x.y.z.exe` (no install, just run it), or the installer `Wickline-for-Windows-Setup-x.y.z.exe` (adds a Start menu entry, updates itself) |
 | **Mac with Apple silicon** (M1, M2, M3, M4 and later) | `Wickline-for-Mac-Apple-Silicon-x.y.z.dmg`. First launch: macOS warns once. **Don't click Move to Trash**: click **Cancel** (or **Done**), then **System Settings → Privacy & Security → Open Anyway** |
 | Mac with an Intel processor (older Macs) | `Wickline-Intel-Mac-x.y.z.dmg` |
-| Linux | `Wickline-Linux-x.y.z.AppImage` (any distribution) or `Wickline-Linux-x.y.z.deb` (Debian, Ubuntu) |
+| Linux | `Wickline-Linux-x.y.z.AppImage` (any distribution, updates itself) or `Wickline-Linux-x.y.z.deb` (Debian, Ubuntu). Also as a Flatpak from [FlatPark](https://flatpark.org/apps/io.github.keptaduona.Wickline/) (community-maintained, packages the official AppImage) |
+
+**Updates:** the Windows installer and the Linux AppImage download new versions by themselves (checked against the release's SHA-512) and install them when you restart. The portable app, the .deb and the Mac app show a notice with the download link instead. Turn either off under ⚙ (Data sources) → "Tell me when a new version of Wickline is out".
 
 Not sure which Mac you have? Apple menu → **About This Mac**: "Chip: Apple M…" is Apple silicon, "Processor: … Intel" is Intel.
 
@@ -229,11 +237,27 @@ npx serve public
 - **Binance, Binance Futures, Coinbase, Bybit and OKX** supply crypto, with every trade in real time.
 - **CoinGecko** (its free API, no key) supplies the crypto heatmap's market caps and changes, fetched at most every 3 minutes.
 - **Deribit** (its public API, no key) supplies Bitcoin and Ether option chains in real time. US stock and ETF option chains come from Yahoo, about 15 minutes delayed.
+- **Binance's public archive** ([data.binance.vision](https://data.binance.vision)) supplies older crypto history, and **Alpaca** older US stock history if you add a free key. See below.
 
 ```bash
 npm install
 npm start          # http://localhost:5173 — PORT=8080 HOST=0.0.0.0 npm start to change
 ```
+
+### Downloaded history
+
+A chart first loads a recent stretch, and you can scroll or replay further back. The older bars are downloaded and kept on your computer, so each month downloads once and then works offline.
+
+- **Crypto** (Binance and Binance Futures, charts under an hour): minute bars back to 2017 from Binance's public archive, each file checked against its published checksum. Hourly and longer charts page back through the exchange as before.
+- **US stocks and ETFs, with a free [Alpaca](https://alpaca.markets) key:** 1-minute bars back to 2016. Add the key under ⚙ (Data sources) → **Alpaca**. It's kept on your computer and sent only to Alpaca.
+- **Without a key:** Yahoo's intraday history is short (1-minute bars for about 30 days, 5- to 30-minute for 60 days, hourly for about two years). Wickline fetches all of it and keeps what it has seen, so a chart's history grows from the day you start using it. Scroll back to where it ends on a US stock and a bar offers to add the free key; once it's added, the older bars load right away.
+- **Replay far back:** a replay years back plays from a window around its date and downloads more as it goes, so only the months it reaches are needed.
+- **Backtests over a date range** (Strategy Tester → Date range) download the months they need first, showing their progress.
+- **Scrolling back** loads the next bars before you reach the edge, from the download wherever it has them.
+- **Small downloads just happen** (the next month when you scroll back, the last few months when you open a chart). **A big one asks first**, on the chart, with its size. While anything downloads, ↓ in the status bar shows it, with progress and Cancel.
+- **Size limit** (2 GB by default, under ⚙ → Downloaded history): when it's full, the symbols you haven't opened for longest are deleted first. You can also turn automatic downloads off, or delete everything.
+
+The desktop app keeps it in its own data folder. With `npm start` it goes to `~/.wickline` (set `WICKLINE_DATA_DIR` for another folder).
 
 ### Website version: optional Twelve Data key
 
@@ -254,6 +278,7 @@ This applies only if you host `public/` as a static website. A web page can't re
 | Community scripts | Browse only (they run in the desktop app) | ✅ |
 | News, economic calendar and earnings | — | ✅ |
 | Futures and most world indices | — | ✅ |
+| Downloaded history (crypto back to 2017, US stocks back to 2016 with an Alpaca key) | — | ✅ |
 
 **Visitors who want stock history there** add a free key:
 1. Click the ⚙ (Data sources) in the header, or the button on any stock chart.
@@ -281,6 +306,8 @@ A static site can also skip the key by pointing at someone's running server unde
 | `Shift+→` · `Shift+↓` | In a replay: next candle · play / pause |
 | `Esc` | Cancel drawing / choosing a replay start / close dialog |
 | `Delete` / `Backspace` | Delete the selected drawing |
+| `Ctrl+D` | Duplicate the selected drawing (the copy is selected, ready to drag) |
+| `Ctrl+Z` · `Ctrl+Y` / `Ctrl+Shift+Z` | Undo · redo the last change to the drawings |
 | `Ctrl+S` · `Ctrl+Enter` | In the script editor: save · add to chart |
 
 **Using the toolbar:**
@@ -346,15 +373,17 @@ See `docs/FORK_SYNC.md` for the upstream-sync workflow.
 | | |
 | --- | --- |
 | `indicator(name, { overlay, precision, shortName })` | Name the script. `overlay: true` draws on the price chart, otherwise it gets its own pane. |
-| `input(title, default, { min, max, step, options })` | A setting shown in the indicator's settings: number, `true`/`false`, or a list with `options`. Returns its current value. |
+| `input(title, default, { min, max, step, options, type })` | A setting shown in the indicator's settings: number, `true`/`false`, text, a list with `options`, or a color picker with `type: 'color'`. Returns its current value. |
 | `plot(values, { title, color, style, width })` | Draws a series. `style`: `line`, `histogram`, `dots`, `step`. `color` can be one color, an array with a color per bar, or `(i, value) => color`. Returns an id for `fill`. |
 | `hline(price, { color })` | A dashed horizontal level. |
 | `fill(a, b, { color })` | Shades between two plots (ids from `plot`) or two numbers. |
-| `marker(conditions, { position, shape, color, text })` | A marker on every bar where the condition is true. `position`: `above`/`below`; `shape`: `up`, `down`, `circle`, `square`. |
+| `marker(conditions, { position, shape, color, text, size })` | A marker on every bar where the condition is true. `position`: `above`/`below`; `shape`: `up`, `down`, `circle`, `square`. `size`: shape size multiplier from `0` to `4` (default `1`); `0` hides the shape and keeps the text, for text-only labels. |
 | `log(...values)` | Prints to the editor's console. |
 | Data | `open high low close volume time hl2 hlc3 ohlc4 bar_index`, `n` (bar count), `symbol`, `timeframe.seconds`, `timeframe.intraday`. |
 | `ta.*` | `sma ema wma rma hma dema tema alma kama zlema t3 mcginley vidya trima vwma linreg linregSlope stdev sum cum highest lowest change mom roc shift rsi cci macd bb stoch ppo kst stc zscore percentrank streak laguerreRsi connorsRsi rvi er vhf pfe ulcer stderrBands crossover crossunder cross pivothigh pivotlow`, plus bar-based `atr tr mfi obv wpr vwap psar dmi supertrend atrp eom nvi pvi qstick imi massIndex chaikinVolatility alligator chandelier chandeKroll ssl rwi elderRay smi rvgi squeeze klinger vwmacd starc vwapBands`. |
 | Helpers | `na`, `nz(x, 0)`, `add sub mul div max min` (arrays or numbers), `iff(cond, a, b)`, `rgba(hex, alpha)`, and all of `Math`. |
+
+For a visual color setting, use `const color = input('Label color', '#000000', { type: 'color' });` and pass `color` to a plot or marker. It uses the same native color picker as built-in indicators. Color defaults must be six-digit hex strings; saved valid colors are preserved, while invalid or legacy values fall back to the declared default. Returned colors are lowercase. Ordinary text inputs are not changed into color pickers automatically.
 
 **How scripts run:**
 - **Isolated:**
@@ -417,8 +446,8 @@ strategy.exit({ stopLoss: 3, takeProfit: 6 });               // percent from the
 - Commission and slippage apply to every fill.
 
 **What the backtest covers:**
-- Backtests run over the bars loaded on the chart. On crypto charts, scroll left to load more history; daily stock charts load the full history.
-- Results update live as new bars arrive.
+- By default, backtests run over the bars loaded on the chart, and results update live as new bars arrive. On crypto charts, scroll left to load more history; daily stock charts load the full history.
+- With **Date range** (desktop app and `npm start`), a backtest runs over every bar between two dates, downloaded first if needed: years of 1-minute crypto, or of US stocks with an Alpaca key. Such a test is a snapshot; press Run to test again.
 - The Properties tab overrides the script's settings for that chart.
 
 The engine is plain JavaScript in `public/js/backtest.js`, covered by unit tests (`npm test`).
@@ -458,6 +487,7 @@ Web app (public/, plain static files), in the window or any browser:
 | File | What it does |
 | --- | --- |
 | `desktop/main.mjs` | The desktop app: starts the server on `127.0.0.1`, opens the window, remembers its size, opens pop-out charts as app windows. |
+| `desktop/updater.mjs` | Updates that install themselves (the Windows installer, the Linux AppImage), through electron-updater: the page asks for a newer version, the download is checked against the release's SHA-512, and it installs on restart. |
 | `desktop/proxy.mjs`, `lib/proxy.mjs` | The network proxy setting: saved by the app, applied to the window (Electron's session) and to the server's requests and Yahoo stream (undici), without a restart. `desktop/preload.cjs` lets the settings dialog read and change it. |
 | `build/icon.png`, `.github/workflows/release.yml` | App icon, and the workflow that builds Windows/macOS/Linux installers for each tagged release. |
 | `public/` | **The web app.** Static files only, no build step. |
@@ -477,6 +507,10 @@ Web app (public/, plain static files), in the window or any browser:
 | `lib/community.mjs`, `scripts/community.mjs`, `.github/workflows/community.yml` | Publishing: reads the GitHub issue form, checks and test-runs a script in a container with no network, adds it to `community/`, removes it, and counts likes. |
 | `public/js/backtest.js`, `strategy-tester.js` | The bar-by-bar backtest engine and the Strategy Tester panel. |
 | `test/` | `npm test`: offline unit tests (backtest engine, strategy API and templates, all 100 indicators, bad-print filter, data decoding, screener, news ranking, calendar and markets outside the US, paper trading, heatmap layout and markets, option chains and Greeks, chart layouts, the script sandbox and result checks, community publishing, server). `npm run test:e2e`: drives the real desktop app with live data (needs internet). |
+| `lib/history.mjs`, `history-store.mjs`, `history-sources.mjs` | Downloaded history: what downloads by itself and what asks first, background downloads, the size limit (`history.mjs`); monthly files on disk (`history-store.mjs`); Binance's archive and Alpaca (`history-sources.mjs`). The server's `/api/history/*` answers only the app's own page. |
+| `public/js/history.js`, `history-ui.js` | The page side of downloaded history: older bars for charts, the downloads indicator and the settings. |
+| `lib/tz.mjs`, `lib/clean-bars.mjs`, `lib/search-aliases.mjs` | Each bar at its own day's exchange offset (daylight saving); cleaning Yahoo's bars (bad prints, forex closes and one-price minutes, stale histories); extra search answers (XAUUSD → gold futures). |
+| `public/js/point-editor.js`, `favorite-tools.js` | A drawing's exact prices, dates and label; favorite drawing tools and their floating bar. |
 | `public/js/drawings.js`, `primitives.js` | Drawing tools, shaded bands and the countdown, drawn through the chart library's plugin API. |
 | `public/js/markets.js`, `market-browser.js`, `quote-list.js`, `watchlist.js`, `alerts.js`, `search.js` | Markets catalog, the fast-scrolling markets list, the watchlist (its order and sections), alerts, symbol search. |
 | `public/js/screener.js`, `heatmap.js`, `news.js` | The Screener, Heatmap (a squarified treemap) and News panels. |
