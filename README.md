@@ -8,6 +8,8 @@ A free, open-source charting platform.
 - 100 built-in indicators, plus your own indicators and strategies written in JavaScript, with backtesting.
 - **Collapsible indicator legend:** click the small up arrow below a chart's indicator labels to collapse its overlay and pane labels; click the down arrow and count to expand. Indicators keep drawing and updating. Each chart remembers its own choice across symbols, timeframes, layouts and restarts. The button also works with Tab, Enter and Space.
 - Drawing tools, price alerts and multi-chart layouts.
+- **Middle-button quick delete:** click the mouse wheel on a drawing to remove it, or hold it and sweep over drawings. Locked drawings and indicators are left untouched. The pointer stays a normal arrow while held; the current tool and unfinished drawing are preserved within the same chart. Switching charts cancels the previous chart's unfinished drawing as usual. Changes save through the existing storage, with one undo step per gesture and chart.
+- **Shift-click measurement:** with the cursor tool, Shift + left-click the price pane to set a starting point. Release both Shift and the mouse button, move the pointer freely to preview price/percentage change, bar intervals and combined elapsed time, then left-click again to fix the endpoint. The completed readout stays until the next click or Escape. It is never saved or added to drawing undo. Start away from existing drawings or draggable order lines so their original selection and Shift editing keep their normal behavior.
 - A community library: publish your scripts for everyone, and add other people's with one click.
 - No account, no API keys, no subscription.
 
@@ -84,6 +86,9 @@ A free, open-source charting platform.
 - **Working with several charts:**
   - **Sync across charts** (Layout menu): symbol, timeframe and crosshair, including pop-out windows. Change one chart and the rest follow.
   - Maximize any chart, or pop it out into its own window.
+  - **Saved layouts** (Layout menu → Saved layouts): type a name to save every chart's symbol, timeframe, chart type and indicators, the arrangement, sync settings and divider sizes. Click a name to bring it all back; × deletes it. Drawings stay saved with each symbol, so they come back too.
+- **Price-axis quick actions:** hover the main price pane or its right scale and click **+** to open an alert at that price or place a horizontal drawing. The menu keeps the chosen price; horizontal lines use the normal drawing styles, saving and undo/redo. Indicator panes are excluded.
+  - Each alert's price line can be shown or hidden, colored, and set to solid, dashed or dotted when creating the alert. Click the alert line, its chart title/price label, or its gear in the Alerts list to change these settings later. Ordinary drawing bodies retain selection/drag priority; alert labels stay accessible at a shared level. Hiding the line does not disable the alert; older alerts keep their visible orange dashed line. Dotted alert lines use clearly separated 2px dots so they remain distinguishable at fractional display scales and under the crosshair.
 - **Chart types:** candles, hollow candles, Heikin Ashi, bars, line, line with markers, step line, area, baseline, columns.
 - **Timeframes:** any number of minutes or hours: 1m, 2m, 3m, 10m, 45m, 90m, 1H, 3H, 6H, 12H… plus D, W and M, on every source (built from the exchange's own candles where it has no such interval, live too).
   - Star your favourites in the ▾ menu next to the timeframe buttons to keep them in the header.
@@ -108,6 +113,7 @@ A free, open-source charting platform.
   - **Volatility:** ATR, Historical Volatility, BB Width, Standard Deviation, ATR %, Chaikin Volatility, Ulcer Index, Mass Index, Relative Volatility Index.
 - Shaded bands and clouds; every setting and color is editable.
 - **Hide without removing:** the eye button next to an indicator in the legend hides everything it draws (lines, bands, markers, trade lines) and brings it back with the same settings. With two or more indicators, the eye next to the symbol hides or shows them all at once.
+- **Indicator templates** (Indicators → **Templates**): save a chart's indicators and strategies with their settings and colors under a name, then put the same set on any chart with a click. Using a template replaces the chart's indicators.
 - **Your own indicators in JavaScript**, with a built-in editor. See [below](#writing-your-own-indicators).
 - **Community scripts:** browse indicators and strategies other traders published (Indicators → **Community**), sort by most liked or newest, and add one to your chart with a click. Publish your own from the script editor. See [Sharing scripts](#sharing-scripts-with-everyone).
 
@@ -147,6 +153,7 @@ A free, open-source charting platform.
   - **Arrow symbols:** up and down arrows with an optional label (a count, a note…) and an adjustable size; the label and the arrow scale together.
   - **Analysis:** Fibonacci retracement, measure, long position, short position (click the entry, then the target; or click twice in one spot for a ready-made one).
 - **Editing:** drag drawings and their handles. Change colors from the drawing's toolbar, and hide the labels of a position or anchored VWAP there too. Duplicate a drawing (`Ctrl+D`), or lock it so it can't be dragged by accident (it can still be edited and deleted).
+- **Style templates:** the bookmark button in a drawing's toolbar saves its look (color, line style, thickness, Fib levels) under a name for that tool, and applies a saved one to the selected drawing. **Use for new drawings** makes it the look every new drawing of that tool starts with; **Reset default** goes back to the standard look.
 - **Undo / redo:** `Ctrl+Z` takes back the last change to a chart's drawings (placing, moving, resizing, restyling, deleting, clearing all), `Ctrl+Y` or `Ctrl+Shift+Z` puts it back. Each chart keeps the last 100 steps per symbol while the app is open.
 - **Favorite drawing tools:** star a tool in its menu to add it to a floating bar, in the order you star them. Click an icon to draw, or drag the grip to move the bar within the chart area. A long bar scrolls horizontally (the mouse wheel works too). Favorites and the bar's position are saved and shared with pop-out windows; unstar the last tool to hide the bar.
 - **Exact values:** double-click a drawing (or press the pencil in its toolbar) to type the price and date of each of its points, the entry, target and stop of a position, and a label for a line, level or rectangle, placed at its left, middle or right.
@@ -171,7 +178,7 @@ A free, open-source charting platform.
 
 | Your computer | File |
 | --- | --- |
-| **Windows** (almost every PC) | `Wickline-for-Windows-Portable-x.y.z.exe` (no install, just run it), or the installer `Wickline-for-Windows-Setup-x.y.z.exe` (adds a Start menu entry, updates itself) |
+| **Windows** (almost every PC) | `Wickline-for-Windows-Portable-x.y.z.exe` (no install, just run it; it keeps its data in a `Wickline-data` folder next to the .exe), or the installer `Wickline-for-Windows-Setup-x.y.z.exe` (adds a Start menu entry, updates itself) |
 | **Mac with Apple silicon** (M1, M2, M3, M4 and later) | `Wickline-for-Mac-Apple-Silicon-x.y.z.dmg`. First launch: macOS warns once. **Don't click Move to Trash**: click **Cancel** (or **Done**), then **System Settings → Privacy & Security → Open Anyway** |
 | Mac with an Intel processor (older Macs) | `Wickline-Intel-Mac-x.y.z.dmg` |
 | Linux | `Wickline-Linux-x.y.z.AppImage` (any distribution, updates itself) or `Wickline-Linux-x.y.z.deb` (Debian, Ubuntu). Also as a Flatpak from [FlatPark](https://flatpark.org/apps/io.github.keptaduona.Wickline/) (community-maintained, packages the official AppImage) |
@@ -194,7 +201,7 @@ Where Yahoo, Binance or GitHub are blocked (in China, for example), send the app
 - **Manual:** an HTTP proxy as `host:port`, e.g. `127.0.0.1:7890` for Clash's local port, or a SOCKS5 proxy as `socks5://127.0.0.1:1080`. Proxies that need a password aren't supported.
 - **Off:** connect directly.
 
-It covers everything the app fetches: Yahoo, Nasdaq, Binance, Coinbase, Bybit, OKX, CoinGecko, Deribit, news, community scripts and the update check. The app's own server on `127.0.0.1` is never proxied.
+It covers everything the app fetches: Yahoo, Nasdaq, Binance, Coinbase, Bybit, OKX, CoinGecko, CoinMarketCap, Deribit, news, community scripts and the update check. The app's own server on `127.0.0.1` is never proxied.
 
 With `npm start`, set the proxy for the server in `WICKLINE_PROXY` (or the usual `HTTPS_PROXY` / `ALL_PROXY`), e.g. `WICKLINE_PROXY=socks5://127.0.0.1:1080 npm start`. The page itself, like the website version, uses your browser's proxy settings.
 
@@ -236,6 +243,7 @@ npx serve public
 - **Yahoo** supplies stocks, ETFs, indices, forex and futures: history, live trades, screeners, news, the economic calendar and earnings.
 - **Binance, Binance Futures, Coinbase, Bybit and OKX** supply crypto, with every trade in real time.
 - **CoinGecko** (its free API, no key) supplies the crypto heatmap's market caps and changes, fetched at most every 3 minutes.
+- **CoinMarketCap** (the data its own website uses, no key) supplies crypto market cap and dominance (`CRYPTOCAP:TOTAL`, `CRYPTOCAP:BTC.D`…), daily since 2013. It's kept on your computer, so after the first load only new days are fetched, at most once an hour.
 - **Deribit** (its public API, no key) supplies Bitcoin and Ether option chains in real time. US stock and ETF option chains come from Yahoo, about 15 minutes delayed.
 - **Binance's public archive** ([data.binance.vision](https://data.binance.vision)) supplies older crypto history, and **Alpaca** older US stock history if you add a free key. See below.
 
@@ -271,6 +279,7 @@ This applies only if you host `public/` as a static website. A web page can't re
 | Stocks, ETFs, indices, forex: live trades | ✅ Yahoo's public stream, no key | ✅ |
 | All US stocks and ETFs in the Markets panel | ✅ prices fill in while markets trade | ✅ live |
 | Symbol search | ✅ | ✅ |
+| Crypto market cap and dominance (TOTAL, BTC.D…) | — | ✅ daily |
 | Live screeners (top gainers, losers, most active…) | — | ✅ |
 | Stock screener with signals and market insights | — | ✅ |
 | Heatmaps: stocks in 18 markets, crypto | — | ✅ |
@@ -332,6 +341,7 @@ Symbols are written as `SOURCE:TICKER`:
 | `YAHOO:EURUSD=X` | Forex |
 | `YAHOO:GC=F` · `YAHOO:ES=F` | Futures |
 | `YAHOO:^TNX` | US 10-year yield |
+| `CRYPTOCAP:TOTAL` · `CRYPTOCAP:BTC.D` | Crypto market cap and dominance, daily: `TOTAL`, `TOTAL2` (without BTC), `TOTAL3` (without BTC and ETH), `BTC.D`, `ETH.D`, `USDT.D` |
 
 ## Writing your own indicators
 
@@ -379,11 +389,13 @@ See `docs/FORK_SYNC.md` for the upstream-sync workflow.
 | `fill(a, b, { color })` | Shades between two plots (ids from `plot`) or two numbers. |
 | `marker(conditions, { position, shape, color, text, size })` | A marker on every bar where the condition is true. `position`: `above`/`below`; `shape`: `up`, `down`, `circle`, `square`. `size`: shape size multiplier from `0` to `4` (default `1`); `0` hides the shape and keeps the text, for text-only labels. |
 | `log(...values)` | Prints to the editor's console. |
-| Data | `open high low close volume time hl2 hlc3 ohlc4 bar_index`, `n` (bar count), `symbol`, `timeframe.seconds`, `timeframe.intraday`. |
+| Data | `open high low close volume time time_utc hl2 hlc3 ohlc4 bar_index`, `n` (bar count), `symbol`, `timeframe.seconds`, `timeframe.intraday`. `time` contains chart-offset seconds (the chart's wall-clock coordinates, not UTC). The read-only array `time_utc` contains real UTC epoch seconds for date/time and IANA time-zone calculations; do not add the chart offset again. Existing `time`, plotting coordinates and strategy report times are unchanged. |
 | `ta.*` | `sma ema wma rma hma dema tema alma kama zlema t3 mcginley vidya trima vwma linreg linregSlope stdev sum cum highest lowest change mom roc shift rsi cci macd bb stoch ppo kst stc zscore percentrank streak laguerreRsi connorsRsi rvi er vhf pfe ulcer stderrBands crossover crossunder cross pivothigh pivotlow`, plus bar-based `atr tr mfi obv wpr vwap psar dmi supertrend atrp eom nvi pvi qstick imi massIndex chaikinVolatility alligator chandelier chandeKroll ssl rwi elderRay smi rvgi squeeze klinger vwmacd starc vwapBands`. |
 | Helpers | `na`, `nz(x, 0)`, `add sub mul div max min` (arrays or numbers), `iff(cond, a, b)`, `rgba(hex, alpha)`, and all of `Math`. |
 
 For a visual color setting, use `const color = input('Label color', '#000000', { type: 'color' });` and pass `color` to a plot or marker. It uses the same native color picker as built-in indicators. Color defaults must be six-digit hex strings; saved valid colors are preserved, while invalid or legacy values fall back to the declared default. Returned colors are lowercase. Ordinary text inputs are not changed into color pickers automatically.
+
+UTC provenance: Yahoo retains its original epoch timestamps, including historical summer/winter offsets; crypto retains the exchange's UTC bucket times. Twelve Data provides only local date/time strings: UTC is derived with historical IANA rules, choosing the **earlier** instant in an ambiguous fall-back hour (a nonexistent spring-forward time uses the preceding day's offset). Such source strings cannot uniquely identify both occurrences of a repeated hour. Legacy/synthetic bars without retained UTC fall back to `time - ctx.tzOffset`, with a missing/non-finite offset treated as zero; this fallback cannot reconstruct historical DST from a current offset alone.
 
 **How scripts run:**
 - **Isolated:**
@@ -478,7 +490,8 @@ Web app (public/, plain static files), in the window or any browser:
   ├── Binance · Binance Futures · Coinbase · Bybit · OKX  crypto history + every trade (WebSocket)
   ├── Yahoo live price stream (WebSocket) .......... live stock/forex trades
   ├── Server, if present (detected via /api/health)
-  │     └── /api/yahoo/*, /api/universe/* ─▶ Yahoo Finance, Nasdaq   (keyless stocks, screeners, live lists)
+  │     ├── /api/yahoo/*, /api/universe/* ─▶ Yahoo Finance, Nasdaq   (keyless stocks, screeners, live lists)
+  │     └── /api/cryptocap ─▶ CoinMarketCap   (crypto market cap and dominance, kept on disk)
   └── Without a server (website):
         ├── Twelve Data (visitor's free key) ....... stock/ETF/forex/index history, quotes, search
         └── data/us-stocks.json, us-etfs.json ...... US tickers, names and sectors (no prices)
@@ -514,6 +527,7 @@ Web app (public/, plain static files), in the window or any browser:
 | `public/js/drawings.js`, `primitives.js` | Drawing tools, shaded bands and the countdown, drawn through the chart library's plugin API. |
 | `public/js/markets.js`, `market-browser.js`, `quote-list.js`, `watchlist.js`, `alerts.js`, `search.js` | Markets catalog, the fast-scrolling markets list, the watchlist (its order and sections), alerts, symbol search. |
 | `public/js/screener.js`, `heatmap.js`, `news.js` | The Screener, Heatmap (a squarified treemap) and News panels. |
+| `public/js/cryptocap.js`, `lib/cryptocap.mjs` | Crypto market cap and dominance (`CRYPTOCAP:` symbols): the chart feed, search rows and watchlist quotes; on the server, CoinMarketCap's daily data kept on disk and the indices built from it (pure parts unit-tested). |
 | `public/js/options.js`, `lib/options.mjs` | The Options panel, and its option chains: Yahoo's and Deribit's in one shape, with Black-Scholes Greeks, implied volatility, expected move, put/call ratios, max pain and unusual activity (pure, unit-tested). |
 | `public/js/paper.js`, `trading.js` | Paper trading: the simulated account (orders, fills, stops, P&L) and the Paper trading panel. Bar replay lives in `chart-view.js`. |
 
@@ -531,6 +545,10 @@ Charts are rendered with [TradingView Lightweight Charts™](https://www.trading
 - **Yahoo** is an unofficial, undocumented source. Both its live stream (used directly by the static site) and its history API (used by the optional server) can change or rate-limit without notice.
   - Some exchanges are delayed (often 15 minutes).
   - With the server, intraday history is limited: 1m (and timeframes built from it, like 3m) covers about 7 days, 2m–90m about 60 days, hourly timeframes about 2 years.
+- **Crypto market cap and dominance** are rebuilt from CoinMarketCap's data: its total market cap and Bitcoin dominance, and the market caps of ETH and USDT.
+  - The endpoints are the ones its website uses, not a documented API. If they change, these symbols show an error and the rest of the app is unaffected; days already kept still show.
+  - Daily values only; weekly and monthly charts group them. ETH.D, USDT.D and TOTAL3 get a day's value once that day has ended.
+  - Values are close to TradingView's CRYPTOCAP indices but not identical, since each counts a slightly different set of coins.
 - **Full US stock and ETF lists** come from Nasdaq's public (unofficial) screener.
   - In the desktop app (and with `npm start`) they're refreshed every 10 minutes.
   - On a static website, `public/data/` holds only tickers, names and sectors, which are facts and not anyone's market data. Prices fill in from the live stream while markets trade, or from the visitor's Twelve Data key. Refresh the lists with `npm run update-data`; the Pages workflow does this on each deploy.

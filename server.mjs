@@ -25,6 +25,7 @@ import { envProxy, onServerProxyChange, setServerProxy } from './lib/proxy.mjs';
 import { parseTf, yahooPlan, basePlan, aggregateSessions, sessionStart } from './public/js/timeframes.js';
 import { offsetAt } from './lib/tz.mjs';
 import { History } from './lib/history.mjs';
+import { CryptocapStore } from './lib/cryptocap.mjs';
 import { monthOf } from './lib/history-store.mjs';
 import { alpacaSymbol, alpacaBars, inUsSession, isBinanceProvider } from './lib/history-sources.mjs';
 import os from 'node:os';
@@ -156,6 +157,17 @@ function sessionOpens(m, off, prepost) {
   };
 }
 
+// Grouped chart buckets can start before their first trade. Resolve that start with the
+// exchange's historical offset; an unchanged timestamp keeps its exact provider instant.
+export function chartBucketUtc(tz, off) {
+  return (time, source) => {
+    if (time === source.time) return source.utcTime;
+    const estimate = source.utcTime + time - source.time;
+    const utc = time - offsetAt(tz, estimate, off);
+    return time - offsetAt(tz, utc, off);
+  };
+}
+
 function normalizeChart(json, tfCfg) {
   const res = json?.chart?.result?.[0];
   if (!res) throw Object.assign(new Error(json?.chart?.error?.description || 'No data'), { status: 404 });
@@ -173,7 +185,7 @@ function normalizeChart(json, tfCfg) {
     if (o == null || h == null || l == null || c == null) continue;
     let t = ts[i] + offsetAt(tz, ts[i], off);
     if (tfCfg.daily) t = Math.floor(t / DAY) * DAY;
-    bars.push({ time: t, open: o, high: h, low: l, close: c, volume: q.volume?.[i] ?? 0 });
+    bars.push({ time: t, utcTime: ts[i], open: o, high: h, low: l, close: c, volume: q.volume?.[i] ?? 0 });
   }
   bars.sort((a, b) => a.time - b.time);
 
@@ -223,7 +235,7 @@ function normalizeChart(json, tfCfg) {
   const base = bars; // before grouping: what downloaded history keeps (recordYahoo)
   if (tfCfg.aggregate) {
     const anchor = sess.starts.length ? (t) => sessionStart(t, null, sess.starts) : null;
-    bars = aggregateSessions(bars, tfCfg.aggregate, { anchor });
+    bars = aggregateSessions(bars, tfCfg.aggregate, { anchor, utcAt: chartBucketUtc(tz, off) });
   }
 
   const out = {
@@ -308,6 +320,8 @@ async function freshenTail(symbol, cfg, json, out, prepost) {
 // ---------------------------------------------------------------------------
 
 let history = null;
+// Crypto market cap and dominance (lib/cryptocap.mjs), kept next to the history when there is a data folder.
+let cryptocap = new CryptocapStore();
 const yahooInfo = new Map(); // symbol -> { tz, off, sessionOpen, type, currency } from its last chart
 const recorded = new Map(); // series -> when a live answer was last kept
 
@@ -369,23 +383,29 @@ async function yahooOlder({ symbol, tf, prepost, before, count, from, force, for
   const info = yahooInfo.get(symbol);
   if (!info) return { bars: [], done: true, ask: null };
   const toUtc = (c) => c - offsetAt(info.tz, c - info.off, info.off);
-  const toChart = (b) => ({ ...b, time: b.time + offsetAt(info.tz, b.time, info.off) });
+  // Stored history's time is UTC, including caches created before utcTime existed.
+  const toChart = (b) => ({ ...b, utcTime: b.time, time: b.time + offsetAt(info.tz, b.time, info.off) });
+  const utcAt = chartBucketUtc(info.tz, info.off);
   const opts = { before: toUtc(before), from: from != null ? toUtc(from) : null, force };
   // forward: bars from `from` on (a replay far back plays through these), else the ones before `before`.
   const get = (key, n) => (forward ? history.window(key, { from: opts.from, count: n, force }) : history.older(key, { ...opts, count: n }));
-  let bars, r;
-  const alp = alpacaKeyFor(symbol, info);
+  let bars, r, alpError = null;
+  let alp = alpacaKeyFor(symbol, info);
   if (alp) {
     // Minutes of the session the chart shows, grouped from its open (9:30, or 4:00 with extended hours).
     r = await get(alp, Math.ceil(count * (t.sec / 60) * (prepost ? 1.3 : 2.6)));
+    if (r.errorCode === 'alpaca-auth') { alpError = r; alp = null; } // the key is refused: what Yahoo kept still shows
+  }
+  if (alp) {
     const mins = r.bars.filter((b) => inUsSession(b.time, prepost)).map(toChart);
     const open = (prepost ? 4 : 9.5) * 3600;
-    bars = t.sec > 60 ? aggregateSessions(mins, t.sec, { anchor: (x) => sessionStart(x, open), trimFirst: true }) : mins;
+    bars = t.sec > 60 ? aggregateSessions(mins, t.sec, { anchor: (x) => sessionStart(x, open), trimFirst: true, utcAt }) : mins;
   } else {
     const key = { provider: 'yahoo', symbol, interval: cfg.interval + (prepost ? '+ext' : '') };
     r = await get(key, count * (cfg.aggregate ? cfg.aggregate / cfg.spacing : 1));
+    if (alpError) r = { ...r, error: alpError.error, errorCode: alpError.errorCode };
     const base = r.bars.map(toChart);
-    bars = cfg.aggregate ? aggregateSessions(base, cfg.aggregate, { anchor: info.sessionOpen != null ? (x) => sessionStart(x, info.sessionOpen) : null, trimFirst: true }) : base;
+    bars = cfg.aggregate ? aggregateSessions(base, cfg.aggregate, { anchor: info.sessionOpen != null ? (x) => sessionStart(x, info.sessionOpen) : null, trimFirst: true, utcAt }) : base;
   }
   // A US stock or ETF read from what Yahoo keeps because no Alpaca key is set: a free key would give
   // it 1-minute history back to 2016 (the page says so where the history runs out).
@@ -393,11 +413,11 @@ async function yahooOlder({ symbol, tf, prepost, before, count, from, force, for
   if (forward) {
     bars = bars.filter((b) => b.time >= from).slice(0, count);
     if (r.more && t.sec > 60 && bars.length > 1) bars.pop(); // the last group may be cut: it comes whole with the next window
-    return { bars, more: r.more, ask: r.ask, source: alp ? 'alpaca' : 'yahoo', hint };
+    return { bars, more: r.more, ask: r.ask, source: alp ? 'alpaca' : 'yahoo', hint, ...(r.error && { error: r.error, errorCode: r.errorCode }) };
   }
   bars = bars.filter((b) => b.time < before);
   if (from == null && bars.length > count) bars = bars.slice(bars.length - count);
-  return { bars, done: r.done, ask: r.ask, source: alp ? 'alpaca' : 'yahoo', hint };
+  return { bars, done: r.done, ask: r.ask, source: alp ? 'alpaca' : 'yahoo', hint, ...(r.error && { error: r.error, errorCode: r.errorCode }) };
 }
 
 /** A crypto chart's series: Binance or Binance Futures, at the chart's base interval if it's under an hour (else null). */
@@ -511,7 +531,7 @@ async function handleHistory(url, req, res) {
       const key = cryptoKey(p.get('symbol'), p.get('tf'));
       if (!key) return sendPrivate(res, 400, { error: 'No downloaded history for this chart' });
       const r = forward ? await history.window(key, { from, count }) : await history.older(key, { before, count, from });
-      return sendPrivate(res, 200, { bars: r.bars.map((b) => [b.time, b.open, b.high, b.low, b.close, b.volume]), done: r.done ?? false, more: r.more ?? false, ask: r.ask });
+      return sendPrivate(res, 200, { bars: r.bars.map((b) => [b.time, b.open, b.high, b.low, b.close, b.volume]), done: r.done ?? false, more: r.more ?? false, ask: r.ask, ...(r.error && { error: r.error, errorCode: r.errorCode }) });
     }
     if (route === 'older') { // Yahoo charts: ready to show
       const [src, ticker] = String(p.get('symbol') || '').split(':');
@@ -1253,7 +1273,7 @@ function sendJson(res, status, body) {
 
 async function handleApi(url, req, res) {
   const p = url.searchParams;
-  if (url.pathname === '/api/health') return sendJson(res, 200, { app: 'wickline', version: VERSION, features: ['yahoo', 'stream', 'universe', 'screener', 'stock-screener', 'news', 'calendar', ...(history ? ['history'] : [])] });
+  if (url.pathname === '/api/health') return sendJson(res, 200, { app: 'wickline', version: VERSION, features: ['yahoo', 'stream', 'universe', 'screener', 'stock-screener', 'news', 'calendar', 'cryptocap', ...(history ? ['history'] : [])] });
   if (url.pathname.startsWith('/api/history/')) return handleHistory(url, req, res);
   if (url.pathname === '/api/yahoo/stream') return handleStream(url, req, res);
   try {
@@ -1305,6 +1325,10 @@ async function handleApi(url, req, res) {
       return sendJson(res, 200, await news(symbol, region));
     }
     if (url.pathname === '/api/calendar') return sendJson(res, 200, await calendar());
+    if (url.pathname === '/api/cryptocap') {
+      const id = (p.get('id') || '').toUpperCase();
+      return sendJson(res, 200, { id, bars: await cryptocap.series(id) });
+    }
     if (url.pathname.startsWith('/api/community/')) {
       const rel = url.pathname.slice('/api/community/'.length);
       if (!isCommunityPath(rel)) return sendJson(res, 404, { error: 'Not found' });
@@ -1380,6 +1404,7 @@ async function routeRequest(req, res) {
  * dataDir: where downloaded history is kept (none: no downloaded history).
  */
 export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
+  if (dataDir && !cryptocap.file) cryptocap = new CryptocapStore({ dir: dataDir });
   if (dataDir && !history) history = new History({ dir: dataDir, sources: { yahoo: { first: async () => null, month: null } } });
   return new Promise((resolve, reject) => {
     const server = http.createServer(handleRequest);

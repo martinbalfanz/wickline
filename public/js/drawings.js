@@ -7,6 +7,7 @@ import { fixed, store as settings } from './util.js';
 import { STROKE_TOOLS, strokeOf } from './stroke.js';
 import { activeLevels, fibOf, labelText, levelPrice } from './fib.js';
 import { LABEL_TOOLS, labelPosDefault } from './point-editor.js';
+import { measurementStats, measurementText } from './measurement.js';
 
 export const TOOLS = {
   cursor: { label: t('draw.tool.cursor'), points: 0 },
@@ -87,12 +88,20 @@ function extend(x1, y1, x2, y2, both) {
   return [sx[0], sx[1], ex[0], ex[1]];
 }
 
+const DRAG_PX = 3; // a press that moves less than this is a click (select), not a drag
+const CHANGED_EVENT = 'wickline:drawings'; // same page: another chart saved this symbol's drawings (a pop-out gets `storage`)
+
 const store = {
+  /** The saved JSON text, or null when nothing is saved (or storage is unavailable). */
+  raw(key) {
+    try { return localStorage.getItem(`wickline.drawings.${key}`); } catch { return null; }
+  },
   load(key) {
     try { return JSON.parse(localStorage.getItem(`wickline.drawings.${key}`)) || []; } catch { return []; }
   },
   save(key, json) {
     try { localStorage.setItem(`wickline.drawings.${key}`, json); } catch { /* ignore */ }
+    try { window.dispatchEvent(new CustomEvent(CHANGED_EVENT, { detail: { key } })); } catch { /* no window */ }
   },
 };
 
@@ -114,10 +123,12 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 const POINT_KEYS = ['p1', 'p2', 'p3'];
 
 export class DrawingLayer {
-  constructor({ formatPrice, onToolChange, onSelect, theme }) {
+  constructor({ formatPrice, onToolChange, onSelect, onHistoryChange, theme, styleFor }) {
     this.formatPrice = formatPrice;
     this.onToolChange = onToolChange;
     this.onSelect = onSelect;
+    this.onHistoryChange = onHistoryChange;
+    this.styleFor = styleFor; // tool -> the look its new drawings start with (a saved default, templates.js), or null
     this.theme = theme || { bg: '#0F1012', text: '#D9D5CD' };
     this.items = [];
     this.pending = null;
@@ -129,7 +140,11 @@ export class DrawingLayer {
     this.chart = null;
     this.series = null;
     this.drag = null;
+    this.measurement = null;
+    this.measuring = false;
     this._histories = new Map(); // symbol → { undo, redo, last, mark, at }: see _changed
+    this.erasing = false;
+    this._eraseMark = null;
     const saved = settings.get('magnet', 'off');
     this.magnet = MAGNET_MODES.includes(saved) ? saved : 'off';
     this.symbolSize = sizeStore.load();
@@ -149,16 +164,26 @@ export class DrawingLayer {
     this._request = requestUpdate;
     this._onKey = (e) => { if (e.key === 'Shift') this.setShift(e.type === 'keydown'); };
     this._onBlur = () => this.setShift(false);
+    // Another chart (or a pop-out) saved drawings for this symbol: pick them up instead of overwriting them later.
+    this._onStore = (e) => {
+      const key = e.type === CHANGED_EVENT ? e.detail?.key : String(e.key || '').replace(/^wickline\.drawings\./, '');
+      if (this.key && key === this.key) this._syncStored();
+    };
     if (typeof window !== 'undefined') {
+      window.addEventListener(CHANGED_EVENT, this._onStore);
+      window.addEventListener('storage', this._onStore);
       window.addEventListener('keydown', this._onKey);
       window.addEventListener('keyup', this._onKey);
       window.addEventListener('blur', this._onBlur);
     }
   }
   detached() {
+    this.clearMeasurement();
     this.series = null;
     this._request = null;
     if (typeof window !== 'undefined') {
+      window.removeEventListener(CHANGED_EVENT, this._onStore);
+      window.removeEventListener('storage', this._onStore);
       window.removeEventListener('keydown', this._onKey);
       window.removeEventListener('keyup', this._onKey);
       window.removeEventListener('blur', this._onBlur);
@@ -171,6 +196,7 @@ export class DrawingLayer {
 
   // --- context ----------------------------------------------------------------
   setContext(symbolKey, tfSec) {
+    this.clearMeasurement();
     this.key = symbolKey;
     this.tfSec = tfSec;
     this.items = store.load(symbolKey).filter((d) => TOOLS[d.type]);
@@ -186,9 +212,11 @@ export class DrawingLayer {
   setTheme(theme) { this.theme = theme; this._request?.(); }
 
   setTool(tool) {
+    this.clearMeasurement();
     this.tool = tool;
     this.pending = null;
     if (tool !== 'cursor') this.select(null);
+    this.onHistoryChange?.();
     this._request?.();
   }
 
@@ -199,6 +227,27 @@ export class DrawingLayer {
     this.selectedId = id;
     this._request?.();
     this.onSelect?.(this.selected);
+  }
+
+  /** The saved default look of the current tool (#43), as fields to put on a new drawing. */
+  _startStyle(tool = this.tool) {
+    try { return { ...(this.styleFor?.(tool) || {}) }; } catch { return {}; }
+  }
+
+  /** Add an exact-price line from the scale menu, without magnet snapping or changing tools. */
+  addHorizontalLine(price) {
+    const time = this.bars.at(-1)?.time;
+    if (!this.key || !this.series || !Number.isFinite(price) || !Number.isFinite(time)
+      || this.tool !== 'cursor' || this.pending || this.drag || this.erasing || this.measuring) return false;
+    this._syncStored();
+    this.clearMeasurement();
+    const p = { time, price };
+    const item = { id: crypto.randomUUID(), type: 'hline', p1: p, p2: { ...p },
+      color: TOOLS.hline.color, ...this._startStyle('hline') };
+    this.items.push(item);
+    this._changed(true);
+    this.select(item.id);
+    return item;
   }
 
   updateSelected(patch) {
@@ -254,6 +303,7 @@ export class DrawingLayer {
   }
 
   cancel() {
+    if (this.clearMeasurement()) return true;
     if (this.pending) { this.pending = null; this._finishTool(); return true; }
     if (this.selectedId) { this.select(null); return true; }
     return false;
@@ -282,18 +332,51 @@ export class DrawingLayer {
   }
 
   deleteSelected() {
-    if (!this.selectedId) return false;
-    this.items = this.items.filter((d) => d.id !== this.selectedId);
-    this.select(null);
-    this._changed(true);
+    return this.remove(this.selectedId);
+  }
+
+  remove(id, mark = null) {
+    if (!id || (id !== this.selectedId && !this.items.some((d) => d.id === id))) return false;
+    this.items = this.items.filter((d) => d.id !== id);
+    if (this.selectedId === id) this.select(null);
+    this._changed(true, mark);
     return true;
   }
 
+  beginErase() {
+    this.erasing = true;
+    this._eraseMark = Symbol('erase');
+  }
+
+  endErase() {
+    const h = this._histories.get(this.key);
+    if (h?.mark === this._eraseMark) h.mark = null;
+    this._eraseMark = null;
+    this.erasing = false;
+  }
+
+  /** Erase only the topmost eligible manual drawing; use the same geometry and save path as Delete. */
+  eraseAt(x, y, seen) {
+    const id = this.hitTest(x, y, { topmost: true, boxMargin: HIT_PX, filter: (d) => !d.locked && !seen?.has(d.id) });
+    if (!this.remove(id, this._eraseMark)) return null;
+    seen?.add(id);
+    return id;
+  }
+
   clearAll() {
+    this.clearMeasurement();
     this.items = [];
     this.pending = null;
     this.select(null);
     this._changed(true);
+  }
+
+  get canUndo() {
+    return !this.drag && (!!this.pending || (!!this.key && !!this._histories.get(this.key)?.undo.length));
+  }
+
+  get canRedo() {
+    return !this.drag && !this.pending && !!this.key && !!this._histories.get(this.key)?.redo.length;
   }
 
   /** Takes back the last change to this chart's drawings (Ctrl+Z). A drawing being placed is dropped first. */
@@ -315,8 +398,23 @@ export class DrawingLayer {
     return h;
   }
 
+  /** If the saved drawings are not what this chart last saw (another chart changed them), load them and restart the history. */
+  _syncStored() {
+    if (!this.key || this.drag || store.raw(this.key) == null) return false;
+    const h = this._history(), stored = snapshot(store.load(this.key).filter((d) => TOOLS[d.type]));
+    if (h.last === stored) return false;
+    this.items = JSON.parse(stored); // a drawing being placed here (pending) isn't in items: it stays
+    Object.assign(h, { undo: [], redo: [], last: stored, mark: null });
+    const keep = this.items.some((d) => d.id === this.selectedId) ? this.selectedId : null;
+    this.selectedId = undefined;
+    this.select(keep);
+    this._changed(false);
+    return true;
+  }
+
   _travel(from, to) {
     if (!this.key) return false;
+    this._syncStored();
     const h = this._history();
     if (!h[from].length) return false;
     h[to].push(h.last);
@@ -340,7 +438,7 @@ export class DrawingLayer {
     if (save && this.key) {
       const h = this._history(), now = snapshot(this.items);
       if (h.last != null && now !== h.last) {
-        if (!(mark && mark === h.mark && Date.now() - h.at < COALESCE_MS)) {
+        if (!(mark && mark === h.mark && (mark === this._eraseMark || Date.now() - h.at < COALESCE_MS))) {
           h.undo.push(h.last);
           if (h.undo.length > HISTORY_MAX) h.undo.shift();
         } else if (h.undo.at(-1) === now) { // the burst ended where it started: nothing to undo
@@ -362,6 +460,7 @@ export class DrawingLayer {
       visible: () => true,
       tickVisible: () => true,
     }));
+    this.onHistoryChange?.();
     this._request?.();
   }
 
@@ -369,6 +468,7 @@ export class DrawingLayer {
     this.tool = 'cursor';
     this._setHint(null);
     this.onToolChange?.('cursor');
+    this.onHistoryChange?.();
     this._request?.();
   }
 
@@ -465,9 +565,41 @@ export class DrawingLayer {
     return p1.price + ((p2.price - p1.price) * (l - l1)) / (l2 - l1);
   }
 
+  beginMeasurement(x, y) {
+    if (this.tool !== 'cursor' || this.pending || this.drag || !this.bars.length || this.hitTest(x, y)) return false;
+    // Selected handles keep the existing Shift-to-horizontal editing gesture.
+    const selected = this.selected;
+    if (selected && !selected.locked && this._handles(selected).some(([, hx, hy]) => Math.hypot(hx - x, hy - y) <= HANDLE_PX)) return false;
+    const p = this._point(x, y);
+    if (!p || !Number.isFinite(p.price) || !Number.isFinite(p.time)) return false;
+    this.measurement = { type: 'measure', p1: { time: p.time, price: p.price }, p2: { time: p.time, price: p.price } };
+    this.measuring = true;
+    this._request?.();
+    return true;
+  }
+
+  moveMeasurement(x, y) {
+    if (!this.measuring || !this.measurement) return;
+    const p = this._point(x, y);
+    if (!p || !Number.isFinite(p.price) || !Number.isFinite(p.time)) return;
+    this.measurement.p2 = { time: p.time, price: p.price };
+    this._request?.();
+  }
+
+  endMeasurement() { this.measuring = false; }
+
+  clearMeasurement() {
+    if (!this.measurement && !this.measuring) return false;
+    this.measurement = null;
+    this.measuring = false;
+    this._request?.();
+    return true;
+  }
+
   // --- creating drawings ----------------------------------------------------------
   /** Returns true when the click was used by the drawing layer. */
   handleClick(param) {
+    if (this.erasing || this.measuring) return false;
     if (this.tool === 'cursor') {
       if (!param.point) return false;
       const hit = this.hitTest(param.point.x, param.point.y);
@@ -481,9 +613,9 @@ export class DrawingLayer {
     const p = { time: pt.time, price: pt.price };
     const spec = TOOLS[this.tool];
     if (spec.points === 1) {
-      const item = { id: crypto.randomUUID(), type: this.tool, p1: p, p2: { ...p }, color: spec.color };
+      const item = { id: crypto.randomUUID(), type: this.tool, p1: p, p2: { ...p }, color: spec.color, ...this._startStyle() };
       if (this.tool === 'text') item.text = t('draw.tool.text');
-      if (spec.symbol) { item.text = ''; item.size = this.symbolSize; this.focusText = true; }
+      if (spec.symbol) { item.text = ''; item.size ??= this.symbolSize; this.focusText = true; }
       this.items.push(item);
       this._changed(true);
       this._finishTool();
@@ -491,8 +623,9 @@ export class DrawingLayer {
       return true;
     }
     if (!this.pending) {
-      this.pending = { id: crypto.randomUUID(), type: this.tool, p1: p, p2: { ...p }, color: spec.color, step: 1 };
+      this.pending = { id: crypto.randomUUID(), type: this.tool, p1: p, p2: { ...p }, color: spec.color, ...this._startStyle(), step: 1 };
       if (this.tool === 'channel') this.pending.p3 = { ...p };
+      this.onHistoryChange?.();
       this._request?.();
       return true;
     }
@@ -521,6 +654,7 @@ export class DrawingLayer {
   }
 
   handleMove(param) {
+    if (this.erasing || this.measuring) return;
     if (!param.point) { this._setHint(null); return; }
     this._lastXY = { x: param.point.x, y: param.point.y };
     if (this.drag) return; // dragMove owns the pointer while a drawing is being dragged
@@ -568,18 +702,23 @@ export class DrawingLayer {
 
   /** Starts dragging when (x, y) is on the selected drawing's handle or on any drawing (a locked one is only selected). */
   beginDrag(x, y) {
-    if (this.tool !== 'cursor' || !this.series) return false;
+    if (this.measuring || this.tool !== 'cursor' || !this.series) return false;
     const sel = this.selected;
     if (sel && !sel.locked) {
       const h = this._handles(sel).find(([, hx, hy]) => Math.hypot(hx - x, hy - y) <= HANDLE_PX);
-      if (h) { this.drag = { item: sel, handle: h[0], start: this._point(x, y, false), orig: clone(sel) }; return !!this.drag.start; }
+      if (h) {
+        this.drag = { item: sel, handle: h[0], start: this._point(x, y, false), orig: clone(sel), x0: x, y0: y, moved: false };
+        this.onHistoryChange?.();
+        return !!this.drag.start;
+      }
     }
     const id = this.hitTest(x, y);
     if (!id) return false;
     this.select(id);
     const item = this.selected;
     if (item.locked) return false; // selected, but it stays where it is
-    this.drag = { item, handle: 'body', start: this._point(x, y, false), orig: clone(item) };
+    this.drag = { item, handle: 'body', start: this._point(x, y, false), orig: clone(item), x0: x, y0: y, moved: false };
+    this.onHistoryChange?.();
     return !!this.drag.start;
   }
 
@@ -588,6 +727,8 @@ export class DrawingLayer {
     if (!d) return;
     this._lastXY = { x, y };
     if (shift != null) this.shift = shift;
+    if (!d.moved && Math.hypot(x - d.x0, y - d.y0) < DRAG_PX) return; // still a click
+    d.moved = true;
     const pt = this._point(x, y, false, d.handle !== 'body');
     if (!pt) return;
     const { item, orig } = d;
@@ -612,27 +753,32 @@ export class DrawingLayer {
 
   endDrag() {
     if (!this.drag) return;
+    const { moved, item, orig } = this.drag;
     this.drag = null;
     this._setHint(null);
-    this._changed(true);
+    if (!moved) {
+      for (const k of POINT_KEYS) { if (orig[k]) item[k] = orig[k]; } // never moved: nothing to save, redo stays
+      this._changed(false);
+    } else this._changed(true);
     this.onSelect?.(this.selected);
   }
 
-  hitTest(x, y) {
+  hitTest(x, y, { filter, topmost = false, boxMargin = 0 } = {}) {
     if (!this.series || !this.chart) return null;
     let best = null, bestD = HIT_PX;
     for (const d of this.items) {
-      const dist = this._distance(d, x, y);
-      if (dist != null && dist <= bestD) { best = d.id; bestD = dist; }
+      if (filter && !filter(d)) continue;
+      const dist = this._distance(d, x, y, boxMargin);
+      if (dist != null && dist <= (topmost ? HIT_PX : bestD)) { best = d.id; bestD = dist; }
     }
     return best;
   }
 
-  _distance(d, x, y) {
+  _distance(d, x, y, boxMargin = 0) {
     const x1 = this._x(d.p1.time), y1 = this._y(d.p1.price);
     const x2 = this._x(d.p2.time), y2 = this._y(d.p2.price);
     if (y1 == null) return null;
-    const inBox = (ax, ay, bx, by) => x >= Math.min(ax, bx) && x <= Math.max(ax, bx) && y >= Math.min(ay, by) && y <= Math.max(ay, by);
+    const inBox = (ax, ay, bx, by) => x >= Math.min(ax, bx) - boxMargin && x <= Math.max(ax, bx) + boxMargin && y >= Math.min(ay, by) - boxMargin && y <= Math.max(ay, by) + boxMargin;
     switch (d.type) {
       case 'hline': return Math.abs(y - y1);
       case 'hray': return x1 != null && x >= x1 - HIT_PX ? Math.abs(y - y1) : null;
@@ -698,6 +844,11 @@ export class DrawingLayer {
         try { this._drawItem(ctx, d, mediaSize, d === this.pending || d.id === this.selectedId); } catch { /* skip */ }
         ctx.restore();
       }
+      if (this.measurement) {
+        ctx.save();
+        this._drawItem(ctx, this.measurement, mediaSize, false);
+        ctx.restore();
+      }
       const h = this.hint;
       const hx = h ? this._x(h.time) : null, hy = h ? this._y(h.price) : null;
       if (hx != null && hy != null) { // the magnet is snapping here
@@ -724,11 +875,16 @@ export class DrawingLayer {
     return { cfg, levels, left: cfg.extendLeft ? 0 : Math.min(x1, x2), right: cfg.extendRight ? width : Math.max(x1, x2) };
   }
 
-  _label(ctx, text, x, y, bg, align = 'center') {
+  _label(ctx, text, x, y, bg, align = 'center', bounds = null) {
     ctx.font = '600 11px -apple-system, "Segoe UI", Roboto, sans-serif';
     const lines = String(text).split('\n');
-    const w = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 12;
+    let w = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 12;
     const h = lines.length * 15 + 6;
+    if (bounds) {
+      w = Math.min(w, Math.max(16, bounds.width - 8));
+      x = Math.max(w / 2 + 4, Math.min(bounds.width - w / 2 - 4, x));
+      y = Math.max(h / 2 + 4, Math.min(bounds.height - h / 2 - 4, y));
+    }
     const left = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x;
     ctx.fillStyle = bg;
     ctx.beginPath();
@@ -737,7 +893,11 @@ export class DrawingLayer {
     ctx.fillStyle = '#FFFFFF';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    lines.forEach((l, k) => ctx.fillText(l, left + 6, y - h / 2 + 3 + 7.5 + k * 15));
+    lines.forEach((l, k) => {
+      const ly = y - h / 2 + 3 + 7.5 + k * 15;
+      if (bounds) ctx.fillText(l, left + 6, ly, Math.max(1, w - 12));
+      else ctx.fillText(l, left + 6, ly);
+    });
   }
 
   /** Arrow geometry for a symbol whose tip is at (x, y): the label sits beyond the tail. */
@@ -923,14 +1083,13 @@ export class DrawingLayer {
         const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
         line(mx, y1, mx, y2);
         line(x1, my, x2, my);
-        const dp = d.p2.price - d.p1.price;
-        const pct = d.p1.price ? (dp / d.p1.price) * 100 : 0;
-        const nb = Math.round(this.logicalFromTime(d.p2.time) - this.logicalFromTime(d.p1.time));
-        const secs = Math.abs(d.p2.time - d.p1.time);
-        const dur = secs >= 86400 ? t('draw.durD', { n: Math.round(secs / 86400) })
-          : secs >= 3600 ? t('draw.durH', { n: Math.round(secs / 3600) }) : t('draw.durM', { n: Math.round(secs / 60) });
-        this._label(ctx, `${dp >= 0 ? '+' : ''}${this.formatPrice(dp)} (${pct >= 0 ? '+' : ''}${fixed(pct, 2)}%)\n${t('draw.measure', { n: nb, dur })}`,
-          mx, up ? Math.min(y1, y2) - 22 : Math.max(y1, y2) + 22, col);
+        const dx = Math.sign(x2 - x1), dy = Math.sign(y2 - y1);
+        if (dx) { line(x2 - dx * 6, my - 4, x2, my); line(x2 - dx * 6, my + 4, x2, my); }
+        if (dy) { line(mx - 4, y2 - dy * 6, mx, y2); line(mx + 4, y2 - dy * 6, mx, y2); }
+        const stats = measurementStats(d.p1, d.p2, (time) => this.logicalFromTime(time));
+        const text = measurementText(stats, this.formatPrice);
+        this._label(ctx, text, mx, up ? Math.min(y1, y2) - 26 : Math.max(y1, y2) + 26,
+          up ? '#285BC4' : '#B73535', 'center', size);
         break;
       }
       case 'long': case 'short': {

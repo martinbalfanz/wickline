@@ -5,6 +5,8 @@
 //  BYBIT, BYBITF, OKX, OKXF  Bybit and OKX spot and perpetuals — see crypto-exchanges.js
 //  YAHOO     stocks, ETFs, funds, indices, forex, futures, bonds — Yahoo through the optional
 //            server, or Twelve Data (visitor's free key) + Yahoo's live stream on a static site
+//  CRYPTOCAP crypto market cap and dominance (TOTAL, BTC.D…), daily, from CoinMarketCap through
+//            the server — see cryptocap.js
 
 import { apiUrl, dataMode } from './env.js';
 import { historyReady, cryptoOlder, cryptoWindow, yahooOlder, prefetchHistory } from './history.js';
@@ -12,8 +14,9 @@ import { YahooDirectStream } from './yahoo-direct.js';
 import { tdBars, tdSearch, tdQuotes } from './twelvedata.js';
 import { store } from './util.js';
 import { t } from './i18n.js';
-import { tfById, basePlan, aggregateUtc, groupBars, utcBucket, sessionStart } from './timeframes.js';
+import { tfById, basePlan, aggregateUtc, groupBars, utcBucket, sessionStart, multiBase, multiKey, groupMulti, skipsWeekends } from './timeframes.js';
 import { EXCHANGE_SOURCES, isExchangeSource, ExchangeFeed, exchangeMarket, exchangeList, streamExchangeQuotes } from './crypto-exchanges.js';
+import { CryptocapFeed, streamCryptocapQuotes } from './cryptocap.js';
 
 // Any timeframe works (see timeframes.js); these are the ones the app has always had.
 export const TIMEFRAMES = ['1m', '5m', '15m', '30m', '1h', '2h', '4h', '1D', '1W', '1M'].map(tfById);
@@ -24,6 +27,7 @@ export const SOURCES = {
   BINANCEF: { name: 'Binance Futures', crypto: true, suffix: '.P' },
   COINBASE: { name: 'Coinbase', crypto: true },
   ...EXCHANGE_SOURCES,
+  CRYPTOCAP: { name: 'CoinMarketCap', crypto: false },
   YAHOO: { name: 'Yahoo Finance', crypto: false },
 };
 
@@ -153,7 +157,7 @@ class BinanceFeed {
   /** UTC klines → chart bars (grouped when the timeframe isn't native, in the viewer's time). */
   toChart(raw) {
     const bars = this.plan.agg ? aggregateUtc(raw, this.tf) : raw;
-    return bars.map((b) => ({ ...b, time: b.time + this.shift }));
+    return bars.map((b) => ({ ...b, utcTime: b.time, time: b.time + this.shift }));
   }
 
   /**
@@ -207,7 +211,7 @@ class BinanceFeed {
   liveBar() {
     const parts = [...this.recent.values()].sort((a, b) => a.time - b.time);
     if (!parts.length) return null;
-    return { ...groupBars(parts, () => this.liveStart)[0], time: this.liveStart + this.shift };
+    return { ...groupBars(parts, () => this.liveStart)[0], utcTime: this.liveStart, time: this.liveStart + this.shift };
   }
 
   async symbolInfo() {
@@ -334,11 +338,11 @@ class BinanceFeed {
       ws.onmessage = (ev) => {
         const d = JSON.parse(ev.data).data;
         if (!d) return;
-        if (d.e === 'aggTrade') tick({ time: Math.floor(d.T / 1000) + this.shift, price: +d.p, volume: +d.q });
+        if (d.e === 'aggTrade') tick({ time: Math.floor(d.T / 1000) + this.shift, utcTime: Math.floor(d.T / 1000), price: +d.p, volume: +d.q });
         else if (d.k) {
           const k = d.k;
           const raw = { time: Math.floor(k.t / 1000), open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v };
-          if (!this.plan.agg) { bars([{ ...raw, time: raw.time + this.shift }]); return; }
+          if (!this.plan.agg) { bars([{ ...raw, utcTime: raw.time, time: raw.time + this.shift }]); return; }
           this.remember([raw]);
           if (this.seeded) emitLive();
         }
@@ -409,7 +413,7 @@ class CoinbaseFeed {
   /** UTC candles → chart bars; a grouped first bar missing its start is dropped (timeframes.js). */
   toChart(raw) {
     const bars = this.agg ? aggregateUtc(raw, this.tf) : raw;
-    return bars.map((b) => ({ ...b, time: b.time + this.shift }));
+    return bars.map((b) => ({ ...b, utcTime: b.time, time: b.time + this.shift }));
   }
 
   async loadInitial() {
@@ -452,7 +456,7 @@ class CoinbaseFeed {
       ws.onmessage = (ev) => {
         const m = JSON.parse(ev.data);
         if (m.type === 'match' || m.type === 'last_match') {
-          tick({ time: Math.floor(Date.parse(m.time) / 1000) + this.shift, price: +m.price, volume: +m.size });
+          tick({ time: Math.floor(Date.parse(m.time) / 1000) + this.shift, utcTime: Math.floor(Date.parse(m.time) / 1000), price: +m.price, volume: +m.size });
         }
       };
       ws.onclose = () => {
@@ -634,7 +638,7 @@ class YahooFeed {
       const r = await yahooOlder(`YAHOO:${this.ticker}`, this.tf.id, firstTime, { prepost: this.ext, from });
       this.pendingAsk = r.ask;
       this.alpacaHint = r.hint === 'alpaca'; // only Yahoo's short history: a free Alpaca key would give years more
-      if (!r.bars.length && !r.ask) this.canLoadMore = false;
+      if (!r.bars.length && !r.ask && (!r.error || r.errorCode === 'alpaca-auth')) this.canLoadMore = false; // a failed month: try again later
       return r.bars.filter((b) => b.time < firstTime);
     }
     if (!this.canLoadMore) return [];
@@ -667,7 +671,7 @@ class YahooFeed {
         if (this.dayVolume != null && t.v >= this.dayVolume) volume = t.v - this.dayVolume;
         this.dayVolume = t.v;
       }
-      tick({ time: Math.floor(t.t / 1000) + this.tzOffset, price: t.p, volume });
+      tick({ time: Math.floor(t.t / 1000) + this.tzOffset, utcTime: Math.floor(t.t / 1000), price: t.p, volume });
     });
 
     // Re-sync with official bars now and then. On a static site this spends the visitor's
@@ -705,11 +709,99 @@ class YahooFeed {
   }
 }
 
+/**
+ * Several days, weeks or months (2D, 3D, 2W, 3M …): the 1D, 1W or 1M feed of the same symbol,
+ * with its bars grouped (see groupMulti). Live trades pass straight through; the chart starts a
+ * new bar where bucketOf says a new group begins. The oldest group is left out while older bars
+ * can still load, as it may be missing its first days; it comes back whole with them.
+ */
+class MultiFeed {
+  constructor(inner, tf) {
+    this.inner = inner;
+    this.tf = tf;
+    this.base = []; // the inner feed's bars, oldest first
+    this.tradingDays = false;
+  }
+
+  get canLoadMore() { return this.inner.canLoadMore; }
+  get pendingAsk() { return this.inner.pendingAsk; }
+  get alpacaHint() { return this.inner.alpacaHint; }
+  get server() { return this.inner.server; }
+  get shift() { return this.inner.shift; }
+
+  grouped() {
+    const out = groupMulti(this.base, this.tf, this.tradingDays);
+    if (this.inner.canLoadMore && out.length > 1) out.shift();
+    return out;
+  }
+
+  async loadInitial() {
+    const res = await this.inner.loadInitial();
+    this.base = res.bars || [];
+    this.tradingDays = skipsWeekends(this.base);
+    return { ...res, bars: this.grouped() };
+  }
+
+  async loadOlder(firstTime, opts) {
+    if (!this.base.length) return [];
+    const older = (await this.inner.loadOlder(this.base[0].time, opts)).filter((b) => b.time < this.base[0].time);
+    this.base = older.concat(this.base);
+    return this.grouped().filter((b) => b.time < firstTime);
+  }
+
+  get loadWindow() {
+    if (!this.inner.loadWindow) return undefined;
+    return async (from, count = 5000) => {
+      const w = await this.inner.loadWindow(from, count);
+      if (!w?.bars.length) return w;
+      this.base = w.bars;
+      const out = groupMulti(this.base, this.tf, this.tradingDays);
+      if (out.length > 1) out.shift(); // the window may start mid-group
+      return { ...w, bars: out };
+    };
+  }
+
+  /** Same group as the last bar: that bar. Else a new bar, at the start of t's day, week or month. */
+  bucketOf(t, lastTime) {
+    if (lastTime == null || multiKey(t, this.tf, this.tradingDays) === multiKey(lastTime, this.tf, this.tradingDays)) return lastTime;
+    const day = Math.floor(t / 86400);
+    if (this.tf.unit === 'W') return (day - ((day + 3) % 7)) * 86400;
+    if (this.tf.unit === 'M') { const d = new Date(t * 1000); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) / 1000; }
+    return day * 86400;
+  }
+
+  /** Updated 1D/1W/1M bars → the groups they belong to, rebuilt from all their bars. */
+  merge(updates) {
+    let first = Infinity;
+    for (const b of updates) {
+      let i = this.base.length - 1;
+      while (i >= 0 && this.base[i].time > b.time) i--;
+      if (i >= 0 && this.base[i].time === b.time) this.base[i] = b;
+      else this.base.splice(i + 1, 0, b);
+      first = Math.min(first, b.time);
+    }
+    if (first === Infinity) return [];
+    const key = multiKey(first, this.tf, this.tradingDays);
+    let i = this.base.length;
+    while (i > 0 && multiKey(this.base[i - 1].time, this.tf, this.tradingDays) >= key) i--;
+    return groupMulti(this.base.slice(i), this.tf, this.tradingDays);
+  }
+
+  subscribe(cb) {
+    this.inner.subscribe({ ...cb, bars: (b) => { const out = this.merge(b || []); if (out.length) cb.bars(out); } });
+  }
+
+  close() { this.inner.close(); }
+}
+
 export function createFeed(symbol, tf) {
+  const base = multiBase(tf);
+  if (base) return new MultiFeed(createFeed(symbol, base), tf);
   const { source, ticker } = parseSymbol(symbol);
   if (source === 'BINANCE' || source === 'BINANCEF') return new BinanceFeed(source, ticker, tf);
   if (source === 'COINBASE') return new CoinbaseFeed(ticker, tf);
   if (isExchangeSource(source)) return new ExchangeFeed(source, ticker, tf);
+  if (source === 'CRYPTOCAP') return new CryptocapFeed(ticker, tf);
   return new YahooFeed(ticker, tf);
 }
 
@@ -918,7 +1010,8 @@ export class QuoteStream {
     for (const src of ['BINANCE', 'BINANCEF']) if (by[src]) this.startBinance(src, by[src], gen);
     if (by.COINBASE) this.startCoinbase(by.COINBASE, gen);
     for (const src of Object.keys(EXCHANGE_SOURCES)) if (by[src]) streamExchangeQuotes(this, src, by[src], gen);
-    const yahoo = Object.entries(by).filter(([k]) => !SOURCES[k]?.crypto).flatMap(([, v]) => v);
+    if (by.CRYPTOCAP) streamCryptocapQuotes(this, by.CRYPTOCAP, gen);
+    const yahoo = Object.entries(by).filter(([k]) => !SOURCES[k]?.crypto && k !== 'CRYPTOCAP').flatMap(([, v]) => v);
     if (yahoo.length) this.startYahoo(yahoo, gen);
   }
 

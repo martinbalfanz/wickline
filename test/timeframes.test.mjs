@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {
   parseTf, tfById, tfIdOf, makeTf, TF_GROUPS, basePlan, yahooPlan, utcBucket, aggregateUtc, aggregateSessions,
-  sessionStart, guessSessionOpen,
+  sessionStart, guessSessionOpen, groupMulti, multiKey, multiEnd, skipsWeekends,
 } from '../public/js/timeframes.js';
 import { createFeed } from '../public/js/datafeed.js';
 
@@ -52,7 +52,7 @@ test('units: m is minutes, M months; h, D, W in either case', () => {
 });
 
 test('things that are not timeframes', () => {
-  for (const t of ['', '  ', '25h', '2D', '3W', '6M', '30s', '1.5h', 'abc', '7203.T', '0700.HK', 'AAPL', '4hh', '-5', null, undefined]) {
+  for (const t of ['', '  ', '25h', '366D', '53W', '13M', '0D', '30s', '1.5h', 'abc', '7203.T', '0700.HK', 'AAPL', '4hh', '-5', null, undefined]) {
     assert.equal(id(t), null, String(t));
   }
 });
@@ -81,7 +81,7 @@ test('labels for the header and the interval box', () => {
 test('the menu lists the common timeframes, all valid and in order', () => {
   const all = TF_GROUPS.flatMap((g) => g.ids);
   assert.deepEqual(TF_GROUPS.map((g) => g.title), ['Minutes', 'Hours', 'Days']);
-  assert.equal(all.length, 18);
+  assert.equal(all.length, 23);
   for (const g of TF_GROUPS) {
     const secs = g.ids.map((x) => tfById(x).sec);
     assert.ok(g.ids.every((x) => tfIdOf(x) === x), g.title);
@@ -196,16 +196,16 @@ test('Binance 10m from the 5m kline stream keeps the current 10m candle right', 
   // History ends inside the 10:00 bar: its first kline (10:00) is done, 10:05 is running.
   feed.remember([k('2026-11-23T09:50', 1, 1, 1, 1, 1), k('2026-11-23T09:55', 1, 1, 1, 1, 1), k('2026-11-23T10:00', 100, 110, 95, 105, 10), k('2026-11-23T10:05', 105, 106, 104, 105, 1)]);
   const live = () => { const b = feed.liveBar(); return { ...b, time: b.time - feed.shift }; };
-  assert.deepEqual(live(), { time: utc('2026-11-23T10:00'), open: 100, high: 110, low: 95, close: 105, volume: 11 });
+  assert.deepEqual(live(), { time: utc('2026-11-23T10:00'), utcTime: utc('2026-11-23T10:00'), open: 100, high: 110, low: 95, close: 105, volume: 11 });
   // Stream updates of the running kline (cumulative, as Binance sends them).
   feed.remember([k('2026-11-23T10:05', 105, 120, 104, 118, 4)]);
-  assert.deepEqual(live(), { time: utc('2026-11-23T10:00'), open: 100, high: 120, low: 95, close: 118, volume: 14 });
+  assert.deepEqual(live(), { time: utc('2026-11-23T10:00'), utcTime: utc('2026-11-23T10:00'), open: 100, high: 120, low: 95, close: 118, volume: 14 });
   // An older, smaller copy of the same kline (e.g. from a slow REST reply) doesn't undo it.
   feed.remember([k('2026-11-23T10:05', 105, 106, 104, 105, 1)]);
   assert.equal(live().close, 118);
   // Next 10m bar: starts fresh from its first kline.
   feed.remember([k('2026-11-23T10:10', 118, 119, 117, 117.5, 2)]);
-  assert.deepEqual(live(), { time: utc('2026-11-23T10:10'), open: 118, high: 119, low: 117, close: 117.5, volume: 2 });
+  assert.deepEqual(live(), { time: utc('2026-11-23T10:10'), utcTime: utc('2026-11-23T10:10'), open: 118, high: 119, low: 117, close: 117.5, volume: 2 });
   // A late update of the previous bar's last kline is ignored.
   feed.remember([k('2026-11-23T10:05', 105, 121, 104, 119, 5)]);
   assert.equal(live().time, utc('2026-11-23T10:10'));
@@ -366,6 +366,42 @@ test('a stock feed starts the first live bar of a new session at the open', () =
   feed.sessionOpen = null;
   assert.equal(feed.bucketOf(utc('2026-11-20T09:30:05'), last), null);
   assert.equal(createFeed('YAHOO:AAPL', tfById('1D')).bucketOf(utc('2026-11-20T09:30'), last), null);
+});
+
+test('several days, weeks and months: ids, labels and grouping on a fixed grid', () => {
+  const D = 86400, mon = Date.UTC(2024, 0, 1) / 1000; // Monday 1 Jan 2024
+  assert.deepEqual(['2D', '3d', '2w', '3M', '12M', '3 days'].map(id), ['2D', '3D', '2W', '3M', '12M', '3D']);
+  assert.equal(tfById('3D').label, '3D');
+  assert.equal(tfById('2W').long, '2 weeks');
+  const bar = (t, o) => ({ time: t, open: o, high: o + 1, low: o - 1, close: o + 0.5, volume: 10 });
+  // Stocks: two weeks of weekdays → 3 trading days per bar, carried across the weekend.
+  const week = [0, 1, 2, 3, 4, 7, 8, 9, 10, 11].map((d, i) => bar(mon + d * D, i));
+  assert.equal(skipsWeekends(week), true);
+  const g = groupMulti(week, tfById('3D'), true);
+  assert.deepEqual(g.map((b) => (b.time - mon) / D), [0, 1, 4, 9]); // Mon | Tue–Thu | Fri–Tue | Wed–Thu+
+  assert.deepEqual([g[2].open, g[2].close, g[2].high, g[2].low, g[2].volume], [4, 6.5, 7, 3, 30]);
+  // Crypto: calendar days, and the countdown ends at the next group.
+  assert.equal(skipsWeekends([bar(mon + 5 * D, 1)]), false);
+  assert.equal(multiKey(mon, tfById('3D')), multiKey(mon - D, tfById('3D')) + (Math.floor(mon / D) % 3 === 0 ? 1 : 0));
+  assert.equal(multiEnd(mon, tfById('2W')), mon + 14 * D);
+  assert.equal(multiEnd(mon, tfById('3M')), Date.UTC(2024, 3, 1) / 1000);
+  assert.equal(multiEnd(Date.UTC(2024, 6, 9) / 1000, tfById('6M')), Date.UTC(2025, 0, 1) / 1000);
+  // Quarters from monthly bars.
+  const months = [0, 1, 2, 3, 4].map((m) => bar(Date.UTC(2024, m, 1) / 1000, m));
+  assert.deepEqual(groupMulti(months, tfById('3M')).map((b) => b.open), [0, 3]);
+});
+
+test('multi-day feeds: live bars rebuild their group, and a new group starts a new bar', () => {
+  const D = 86400, mon = Date.UTC(2024, 0, 1) / 1000;
+  const feed = createFeed('BINANCE:BTCUSDT', tfById('2W'));
+  assert.equal(feed.inner.tf.id, '1W');
+  const bar = (t, o) => ({ time: t, open: o, high: o + 1, low: o - 1, close: o, volume: 1 });
+  feed.base = [bar(mon, 1), bar(mon + 7 * D, 2)];
+  const out = feed.merge([bar(mon + 7 * D, 5)]);
+  assert.equal(out.length, 1);
+  assert.deepEqual([out[0].time, out[0].open, out[0].close, out[0].high], [mon, 1, 5, 6]);
+  assert.equal(feed.bucketOf(mon + 10 * D, mon), mon); // same two weeks
+  assert.equal(feed.bucketOf(mon + 15 * D, mon), mon + 14 * D); // the next two weeks start on Monday
 });
 
 console.log(failed ? `\n${failed} failed` : '\nall passed');

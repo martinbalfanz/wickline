@@ -4,12 +4,13 @@ import { scriptStore, TEMPLATES, engine } from './scripts.js';
 import { openPublish } from './community.js';
 import { $, esc, store } from './util.js';
 import { t, locale } from './i18n.js';
+import { askConfirm } from './confirm-dialog.js';
 
 const KEYWORDS = new Set(['const', 'let', 'var', 'function', 'return', 'if', 'else', 'for', 'while', 'of', 'in', 'new',
   'true', 'false', 'null', 'undefined', 'NaN', 'break', 'continue', 'typeof', 'switch', 'case', 'default', 'do',
   'try', 'catch', 'finally', 'throw', 'Infinity']);
 const API = new Set(['strategy', 'indicator', 'input', 'plot', 'hline', 'fill', 'marker', 'log', 'ta', 'open', 'high', 'low', 'close',
-  'volume', 'time', 'hl2', 'hlc3', 'ohlc4', 'bar_index', 'n', 'na', 'nz', 'add', 'sub', 'mul', 'div', 'max', 'min',
+  'volume', 'time', 'time_utc', 'hl2', 'hlc3', 'ohlc4', 'bar_index', 'n', 'na', 'nz', 'add', 'sub', 'mul', 'div', 'max', 'min',
   'iff', 'rgba', 'timeframe', 'symbol', 'compareClose', 'dashboard', 'Math']);
 
 function highlight(code) {
@@ -50,7 +51,7 @@ export const API_DOCS = `
 const len = input('Length', 14, { min: 1, max: 200 })
 plot(ta.rsi(close, len), { title: 'RSI', color: '#7E57C2' })</pre>
 <h4>${t('ed.doc.data')}</h4>
-<p>${t('ed.doc.dataText', { series: codeHtml('open high low close volume time hl2 hlc3 ohlc4 bar_index') })}</p>
+<p>${t('ed.doc.dataText', { series: codeHtml('open high low close volume time time_utc hl2 hlc3 ohlc4 bar_index') })}</p>
 <h4>${t('ed.doc.inputs')}</h4>
 <p>${t('ed.doc.inputsText')}</p>
 <h4>${t('ed.doc.output')}</h4>
@@ -107,8 +108,9 @@ export class ScriptEditor {
     this.text.addEventListener('scroll', () => this.syncScroll());
     this.text.addEventListener('keydown', (e) => this.onKey(e));
     this.nameInput.addEventListener('input', () => { this.dirty = true; });
-    this.select.addEventListener('change', () => {
-      if (this.select.value && this.confirmDiscard()) this.loadScript(this.select.value);
+    this.select.addEventListener('change', async () => {
+      const id = this.select.value;
+      if (id && await this.confirmDiscard()) this.loadScript(id);
       else this.select.value = this.current || '';
     });
     $('#ed-save').addEventListener('click', () => this.save());
@@ -145,11 +147,11 @@ export class ScriptEditor {
       menu.style.overflowY = 'auto';
       menu.style.top = above >= below ? `${Math.max(8, r.top - menu.offsetHeight - 4)}px` : `${r.bottom + 4}px`;
     });
-    menu.addEventListener('click', (e) => {
+    menu.addEventListener('click', async (e) => {
       const b = e.target.closest('[data-tpl]');
       if (!b) return;
       menu.hidden = true;
-      if (this.confirmDiscard()) this.loadTemplate(TEMPLATES[Number(b.dataset.tpl)]);
+      if (await this.confirmDiscard()) this.loadTemplate(TEMPLATES[Number(b.dataset.tpl)]);
     });
     document.addEventListener('mousedown', (e) => {
       if (!menu.hidden && !menu.contains(e.target) && !e.target.closest('#ed-new')) menu.hidden = true;
@@ -197,8 +199,9 @@ export class ScriptEditor {
     if (save) store.set('editorHeight', height);
   }
 
-  confirmDiscard() {
-    return !this.dirty || confirm(t('ed.confirmDiscard'));
+  /** Resolves true when there are no unsaved changes, or the user chose to discard them. */
+  async confirmDiscard() {
+    return !this.dirty || askConfirm(t('ed.confirmDiscard'), { ok: t('ed.discard') });
   }
 
   renderList() {
@@ -223,8 +226,8 @@ export class ScriptEditor {
   }
 
   /** Opens a script for editing (e.g. from the Indicators dialog). */
-  edit(id) {
-    if (id !== this.current && !this.confirmDiscard()) return;
+  async edit(id) {
+    if (id !== this.current && !await this.confirmDiscard()) return;
     if (id !== this.current) this.loadScript(id);
     this.open();
   }
@@ -304,7 +307,7 @@ export class ScriptEditor {
     const view = this.getView();
     const bars = view?.bars?.length ? view.bars : sampleBars();
     try {
-      const res = await engine().run(this.text.value, bars, {}, { tfSec: view?.tf?.sec || 3600, symbol: view?.state?.symbol || '', compareCloses: view?.scriptBenchmarks?.closes() || {} }, this.current);
+      const res = await engine().run(this.text.value, bars, {}, { tfSec: view?.tf?.sec || 3600, symbol: view?.state?.symbol || '', tzOffset: view?.bars?.length ? view.meta?.tzOffset : 0, compareCloses: view?.scriptBenchmarks?.closes() || {} }, this.current);
       for (const l of res.logs || []) this.print('log', l);
       const parts = [t('ed.plots', { n: res.plots.length })];
       if (res.markers.length) parts.push(t('ed.markers', { n: res.markers.length }));
@@ -357,10 +360,12 @@ export class ScriptEditor {
     openPublish({ name: this.nameInput.value.trim() || res.meta.name, code }, { toast: this.toast });
   }
 
-  remove() {
+  async remove() {
     if (!this.current) return;
-    const s = scriptStore.get(this.current);
-    if (!s || !confirm(t('ed.confirmDelete', { name: s.name }))) return;
+    const id = this.current;
+    const s = scriptStore.get(id);
+    if (!s || !await askConfirm(t('ed.confirmDelete', { name: s.name }))) return;
+    if (this.current !== id) return; // another script was opened meanwhile
     scriptStore.remove(this.current);
     this.current = null;
     this.dirty = false;

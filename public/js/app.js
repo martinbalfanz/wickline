@@ -7,20 +7,25 @@ import { tfById, tfIdOf } from './timeframes.js';
 import { TimeframeBar, IntervalBox } from './timeframe-ui.js';
 import { INDICATORS, CATEGORIES, categoryLabel } from './indicators.js';
 import {
-  ChartView, normalizeChartState, cloneChartState, closeSettings, settingsOpen, CHART_TYPES,
+  ChartView, normalizeChartState, cloneChartState, closeSettings, settingsOpen, CHART_TYPES, templates,
 } from './chart-view.js';
+import { indicatorTemplateOf, indicatorsFromTemplate, layoutSnapshot } from './templates.js';
+import { savedListHtml, bindSavedList } from './saved-list.js';
+import { askConfirm } from './confirm-dialog.js';
 import {
   PRESETS, FIELDS, palette, presetId, isCustomized, currentMode, applyAppearance, onAppearanceChange,
   setPreset, setColor, resetColors,
 } from './theme.js';
 import { TOOLS, MAGNET_MODES } from './drawings.js';
 import { FavoriteToolsState, FavoriteToolsBar } from './favorite-tools.js';
+import { MiddleMouseEraser } from './middle-mouse-eraser.js';
 import { SymbolSearch } from './search.js';
 import { QuoteList } from './quote-list.js';
 import { cleanList, isSection, sectionName, symbolsOf, addSection, renameSection, removeSection, moveEntry } from './watchlist.js';
 import { MarketBrowser } from './market-browser.js';
 import { MARKET_GROUPS } from './markets.js';
 import { AlertManager, CONDITIONS, alertText, chime } from './alerts.js';
+import { alertLineStyle } from './alert-line-style.js';
 import { ScriptEditor } from './script-editor.js';
 import { StrategyTester } from './strategy-tester.js';
 import { scriptStore, TEMPLATES } from './scripts.js';
@@ -38,6 +43,7 @@ import { TradingPanel } from './trading.js';
 import { HeatmapPanel, groupName as sectorName } from './heatmap.js';
 import { OptionsPanel } from './options.js';
 import { $, esc, store, formatNumber, smartDecimals, fixed } from './util.js';
+import { drawingKeyAction } from './key-actions.js';
 import { t, lang, locale, applyI18n, LANGUAGES, savedLang, setLang } from './i18n.js';
 import {
   LAYOUTS, layoutOf, equalSizes, validSizes, sizesEntry, paneRects, dividers, moveDivider, resetSplit,
@@ -179,6 +185,15 @@ let activeView = null;
 let maximized = null;
 let crosshairOwner = null;
 
+// Resolve the real element under the pointer, even while the workspace owns pointer capture.
+new MiddleMouseEraser(chartsEl, (event) => {
+  const hit = document.elementFromPoint(event.clientX, event.clientY);
+  const view = views.find((v) => !v.destroyed && v.el.contains(hit));
+  if (!view) return null;
+  const target = view.middleEraseTarget(event, hit);
+  return target && { ...target, activate: () => setActive(view) };
+});
+
 function createView(state) {
   const v = new ChartView(chartsEl, state, {
     onActivate: (x) => setActive(x),
@@ -202,12 +217,14 @@ function createView(state) {
     onSymbol: (x, full) => chartChanged('symbol', x, full),
     onTimeframe: (x, tf) => chartChanged('interval', x, tf),
     onToolChange: (x, tool) => { if (x === activeView) setToolUI(tool); },
+    onDrawingHistory: (x) => { if (x === activeView) syncDrawingHistory(); },
     onMaximize: (x) => setMaximized(maximized === x ? null : x),
     onPopout: popout,
     onSearch: (x) => { setActive(x); search.open('open'); },
     onEditScript: (x, id) => { if (id) editor.edit(id); },
     onSettings: () => openSettings(),
-    onCreateAlert: (x, price) => openAlertDialog(x.state.symbol, price),
+    onCreateAlert: (x, price) => openAlertDialog(x.state.symbol, price, x.meta.precision),
+    onEditAlertLine: (x, id) => { setActive(x); openAlertLineDialog(id); },
   });
   v.setAlerts(alerts.items);
   return v;
@@ -465,6 +482,7 @@ const HEADER_STEPS = ['hdr-1', 'hdr-2', 'hdr-3', 'hdr-4', 'hdr-5', 'hdr-6'];
 // If icons alone still don't fit, these move into the "⋯" menu, right-most first. The symbol,
 // timeframes and chart type always stay on the bar.
 const OVERFLOW = ['wl-btn', 'shot-btn', 'pop-btn', 'theme-btn', 'appearance-btn', 'settings-btn', 'log-btn', 'ext-btn',
+  'redo-btn', 'undo-btn',
   'layout-btn', 'alert-btn', 'tr-btn', 'rp-btn', 'st-btn', 'op-btn', 'nw-btn', 'hm-btn', 'sc-btn', 'ed-btn', 'ind-btn', 'compare-btn'];
 const moreBtn = $('#more-btn');
 const moreMenu = $('#more-menu');
@@ -505,6 +523,7 @@ function renderMoreMenu() {
       const item = document.createElement('button');
       item.className = `more-item${b.classList.contains('on') ? ' on' : ''}`;
       item.dataset.for = b.id;
+      item.disabled = b.disabled;
       item.title = b.title;
       item.setAttribute('role', 'menuitem');
       const icon = document.createElement('span');
@@ -530,7 +549,16 @@ moreMenu.addEventListener('click', (e) => {
 new ResizeObserver(fitHeader).observe(topbar);
 document.fonts?.ready.then(fitHeader);
 
+function syncDrawingHistory() {
+  for (const [id, enabled] of [['undo-btn', activeView?.drawings.canUndo], ['redo-btn', activeView?.drawings.canRedo]]) {
+    document.getElementById(id).disabled = !enabled;
+    const item = moreMenu.querySelector(`[data-for="${id}"]`);
+    if (item) item.disabled = !enabled;
+  }
+}
+
 function syncHeader() {
+  syncDrawingHistory();
   const v = activeView;
   if (!v) return;
   $('#symbol-ticker').textContent = v.ticker;
@@ -617,7 +645,7 @@ function openSettings() {
     : t('app.set.modeStatic');
   openProxySettings(isStatic);
   settingsModal.hidden = false;
-  if (isStatic) $('#set-td-key').focus();
+  (isStatic ? $('#set-td-key') : $('#set-lang')).focus();
 }
 
 // Network proxy: a setting of the desktop app itself (desktop/preload.cjs). A website goes through
@@ -688,7 +716,7 @@ $('#settings-btn').addEventListener('click', openSettings);
 $('#data-mode').addEventListener('click', openSettings);
 settingsModal.addEventListener('mousedown', (e) => { if (e.target === settingsModal) settingsModal.hidden = true; });
 settingsModal.querySelector('.close').addEventListener('click', () => { settingsModal.hidden = true; });
-settingsModal.addEventListener('keydown', (e) => e.stopPropagation());
+settingsModal.addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); }); // Escape reaches the key handler, which closes it
 $('#set-test').addEventListener('click', async () => {
   const status = $('#set-status');
   const key = $('#set-td-key').value.trim();
@@ -743,6 +771,8 @@ function toast(msg) {
 
 $('#chart-type').addEventListener('change', (e) => activeView?.setChartType(e.target.value));
 $('#log-btn').addEventListener('click', () => activeView?.setLogScale(!activeView.state.logScale));
+$('#undo-btn').addEventListener('click', () => activeView?.undoDrawing());
+$('#redo-btn').addEventListener('click', () => activeView?.redoDrawing());
 $('#shot-btn').addEventListener('click', () => activeView?.screenshot());
 $('#pop-btn').addEventListener('click', () => activeView && popout(activeView));
 $('#compare-btn').addEventListener('click', () => search.open('compare'));
@@ -821,8 +851,54 @@ function renderLayoutMenu() {
     + `<div class="menu-sep"></div><div class="menu-title">${esc(t('app.layout.sync'))}</div>
     ${check('symbol', t('common.symbol'), t('app.layout.syncSymbolTip'))}
     ${check('interval', t('app.hdr.timeframe'), t('app.layout.syncIntervalTip'))}
-    ${check('crosshair', t('app.layout.crosshair'), t('app.layout.syncCrosshairTip'))}`;
+    ${check('crosshair', t('app.layout.crosshair'), t('app.layout.syncCrosshairTip'))}`
+    + (POPOUT ? '' : `<div class="menu-sep"></div><div class="menu-title">${esc(t('tpl.layouts'))}</div>
+    <div class="tpl-box">${savedListHtml({
+      items: templates.list('layout').map((e) => ({ id: e.id, name: e.name, note: layoutOf(e.data.layout).title })),
+      placeholder: t('tpl.layoutName'),
+      empty: t('tpl.layoutsEmpty'),
+    })}</div>`);
 }
+
+// --- Saved layouts (#43): the whole chart area under a name ------------------------------
+/** Replaces every chart with the saved ones: grid, symbols, timeframes, indicators, sync and pane sizes. */
+function loadSavedLayout(entry) {
+  const d = entry.data;
+  const layout = layoutOf(d.layout);
+  const charts = (Array.isArray(d.charts) ? d.charts : []).slice(0, 8)
+    .filter((s) => s && typeof s === 'object').map((s) => cloneChartState(normalizeChartState(s)));
+  if (!charts.length) return;
+  setMaximized(null);
+  for (const v of views.splice(0)) v.destroy();
+  activeView = null;
+  crosshairOwner = null;
+  ws.charts = charts;
+  ws.active = Math.max(0, Math.min(Number.isInteger(d.active) ? d.active : 0, layout.n - 1));
+  ws.sync = { ...DEFAULT_SYNC, ...(d.sync && typeof d.sync === 'object' ? d.sync : {}) };
+  if (d.sizes && typeof d.sizes === 'object') { savedSizes[layout.id] = d.sizes; store.set('layoutSizes', savedSizes); }
+  applyLayout(layout.id);
+  toast(t('tpl.layoutLoaded', { name: entry.name }));
+}
+
+bindSavedList(layoutMenu, {
+  onApply: (id) => {
+    const e = templates.get('layout', id);
+    layoutMenu.hidden = true;
+    if (e) loadSavedLayout(e);
+  },
+  onDelete: async (id) => {
+    const e = templates.get('layout', id);
+    if (e && await askConfirm(t('tpl.confirmDelete', { name: e.name }))) { templates.remove('layout', id); renderLayoutMenu(); }
+  },
+  onSave: async (name) => {
+    const old = templates.find('layout', name);
+    if (old && !await askConfirm(t('tpl.confirmReplace', { name: old.name }), { ok: t('tpl.replace'), danger: false })) return;
+    const snap = layoutSnapshot({ ...ws, charts: views.map((v) => v.state) }, sizesEntry(layoutOf(ws.layout), paneSizes));
+    const saved = templates.save('layout', name, snap);
+    renderLayoutMenu();
+    if (saved) toast(t('tpl.layoutSaved', { name: saved.name }));
+  },
+});
 
 function openMenu(menu, anchor, { above = false, side = false } = {}) {
   menu.hidden = false;
@@ -938,7 +1014,9 @@ $('#toolbar').addEventListener('click', (e) => {
   if (b.id === 'magnet-btn') cycleMagnet();
   if (b.id === 'clear-drawings') {
     if (!activeView.drawings.items.length) { toast(t('app.tool.none')); return; }
-    if (confirm(t('app.tool.confirmClear', { ticker: activeView.ticker }))) activeView.clearDrawings();
+    const view = activeView;
+    askConfirm(t('app.tool.confirmClear', { ticker: view.ticker }), { ok: t('common.remove') })
+      .then((yes) => { if (yes && !view.destroyed) view.clearDrawings(); });
   }
 });
 toolMenu.addEventListener('click', (e) => {
@@ -957,20 +1035,24 @@ toolMenu.addEventListener('click', (e) => {
 const indModal = $('#ind-modal');
 let indCat = 'All'; // a category id (English), also 'All', 'My scripts' and 'Community'
 const catLabel = (c) => (c === 'All' ? t('common.all') : c === 'My scripts' ? t('app.ind.mine')
-  : c === 'Community' ? t('app.ind.community') : categoryLabel(c));
+  : c === 'Community' ? t('app.ind.community') : c === 'Templates' ? t('tpl.indicators') : categoryLabel(c));
 
 function renderIndicatorList() {
   const f = $('#ind-search').value.trim().toLowerCase();
-  const cats = ['All', ...CATEGORIES, 'My scripts', 'Community'];
+  const cats = ['All', ...CATEGORIES, 'My scripts', 'Community', 'Templates'];
   $('#ind-cats').innerHTML = cats.map((c) => {
     const count = c === 'All' ? Object.keys(INDICATORS).length : c === 'My scripts' ? scriptStore.list().length
-      : c === 'Community' ? (communityCount() ?? '')
+      : c === 'Community' ? (communityCount() ?? '') : c === 'Templates' ? templates.list('indicators').length
         : Object.values(INDICATORS).filter((d) => d.category === c).length;
     return `<button data-cat="${esc(c)}" class="${c === indCat ? 'on' : ''}">${esc(catLabel(c))}<small>${count}</small></button>`;
   }).join('');
 
   if (indCat === 'Community') {
     $('#ind-list').innerHTML = communityHtml(f);
+    return;
+  }
+  if (indCat === 'Templates') {
+    $('#ind-list').innerHTML = indicatorTemplatesHtml(f);
     return;
   }
   const match = (name, extra = '') => !f || name.toLowerCase().includes(f) || extra.toLowerCase().includes(f);
@@ -999,6 +1081,48 @@ function renderIndicatorList() {
 }
 
 const rerenderIndicators = () => { if (!indModal.hidden) renderIndicatorList(); };
+
+// --- Indicator templates (#43): a chart's indicators and strategies under a name -----------
+/** Short names of a template's indicators, e.g. "Vol, EMA, RSI". */
+function templateIndicatorNames(data) {
+  const names = (Array.isArray(data?.indicators) ? data.indicators : []).map((i) => (i?.type === 'script'
+    ? scriptStore.get(i.scriptId)?.name || t('app.ind.script')
+    : INDICATORS[i?.type]?.short || INDICATORS[i?.type]?.name || '')).filter(Boolean);
+  const text = names.join(', ');
+  return text.length > 120 ? `${text.slice(0, 119)}…` : text;
+}
+
+function indicatorTemplatesHtml(filter) {
+  const items = templates.list('indicators').filter((e) => !filter || e.name.toLowerCase().includes(filter))
+    .map((e) => ({ id: e.id, name: e.name, note: templateIndicatorNames(e.data) }));
+  return `<div class="tpl-box tpl-ind"><p class="pop-note">${esc(t('tpl.indHint'))}</p>${savedListHtml({
+    items, placeholder: t('tpl.indName'), empty: t(filter ? 'app.ind.noMatches' : 'tpl.indEmpty'),
+  })}</div>`;
+}
+
+bindSavedList($('#ind-list'), {
+  onApply: (id) => {
+    const e = templates.get('indicators', id);
+    if (!e || !activeView) return;
+    const { indicators, activeStrategy } = indicatorsFromTemplate(e.data);
+    activeView.setIndicators(indicators, activeStrategy);
+    indModal.hidden = true;
+    toast(t('tpl.indApplied', { name: e.name }));
+  },
+  onDelete: async (id) => {
+    const e = templates.get('indicators', id);
+    if (e && await askConfirm(t('tpl.confirmDelete', { name: e.name }))) { templates.remove('indicators', id); renderIndicatorList(); }
+  },
+  onSave: async (name) => {
+    if (!activeView) return;
+    if (!activeView.state.indicators.length) { toast(t('tpl.indNone')); return; }
+    const old = templates.find('indicators', name);
+    if (old && !await askConfirm(t('tpl.confirmReplace', { name: old.name }), { ok: t('tpl.replace'), danger: false })) return;
+    const saved = templates.save('indicators', name, indicatorTemplateOf(activeView.state));
+    renderIndicatorList();
+    if (saved) toast(t('tpl.indSaved', { name: saved.name }));
+  },
+});
 
 function openIndicators() {
   indModal.hidden = false;
@@ -1044,7 +1168,7 @@ async function onCommunityClick(e) {
       if (copy) { indModal.hidden = true; editor.edit(copy.id); return true; }
       const text = await fetchCommunityCode(s);
       indModal.hidden = true;
-      if (editor.confirmDiscard()) editor.loadTemplate({ name: t('app.ind.nameBy', { name: s.name, author: authorLabel(s) }), code: text });
+      if (await editor.confirmDiscard()) editor.loadTemplate({ name: t('app.ind.nameBy', { name: s.name, author: authorLabel(s) }), code: text });
       editor.open();
     } catch (err) { toast(err.message); }
     return true;
@@ -1054,7 +1178,7 @@ async function onCommunityClick(e) {
   if (!upd && !row) return false;
   const s = communityEntry(upd ? upd.dataset.cmUpdate : row.dataset.comm);
   if (!s) return true;
-  if (upd && !confirm(t('app.ind.confirmUpdate', { name: s.name }))) return true;
+  if (upd && !await askConfirm(t('app.ind.confirmUpdate', { name: s.name }), { ok: t('comm.update') })) return true;
   try {
     const id = await installCommunity(s, { update: !!upd });
     if (upd) { toast(t('app.ind.updated', { name: s.name })); renderIndicatorList(); return true; }
@@ -1073,7 +1197,7 @@ $('#ind-list').addEventListener('click', async (e) => {
   if (edit) { indModal.hidden = true; editor.edit(edit.dataset.edit); return; }
   if (e.target.closest('[data-new]')) {
     indModal.hidden = true;
-    if (editor.confirmDiscard()) editor.loadTemplate(TEMPLATES[0]);
+    if (await editor.confirmDiscard()) editor.loadTemplate(TEMPLATES[0]);
     editor.open();
     return;
   }
@@ -1307,7 +1431,32 @@ $('#wl-browse').addEventListener('click', () => showTab('markets'));
 
 // Alerts
 const alertModal = $('#alert-modal');
+const alertLineModal = $('#alert-line-modal');
 let alertSymbol = null;
+let alertLineId = null;
+
+function syncAlertLineFields(prefix) {
+  const visible = $(`#${prefix}visible`).checked;
+  $(`#${prefix}color`).disabled = !visible;
+  $(`#${prefix}style`).disabled = !visible;
+}
+
+function fillAlertLineFields(prefix, value) {
+  const line = alertLineStyle(value);
+  $(`#${prefix}visible`).checked = line.visible;
+  $(`#${prefix}color`).value = line.color;
+  $(`#${prefix}style`).value = line.style;
+  syncAlertLineFields(prefix);
+}
+
+function readAlertLineFields(prefix) {
+  return alertLineStyle({ visible: $(`#${prefix}visible`).checked,
+    color: $(`#${prefix}color`).value, style: $(`#${prefix}style`).value });
+}
+
+for (const prefix of ['al-line-', 'al-edit-line-']) {
+  $(`#${prefix}visible`).addEventListener('change', () => syncAlertLineFields(prefix));
+}
 
 const alerts = new AlertManager({
   evaluate: !POPOUT,
@@ -1346,6 +1495,7 @@ function renderAlerts(items = alerts.items) {
       <div class="al-main"><b>${esc(displayTicker(a.symbol))}</b> ${esc(CONDITIONS[a.condition])} <b>${price}</b>
         ${a.message ? `<small>${esc(a.message)}</small>` : ''}<small class="${a.active ? 'up' : 'muted'}">${esc(meta)}</small></div>
       <div class="al-actions">
+        <button data-al="line" data-id="${esc(a.id)}" title="${esc(t('alert.lineSettings'))}" aria-label="${esc(t('alert.lineSettings'))}">⚙</button>
         ${a.active ? '' : `<button data-al="rearm" data-id="${a.id}" title="${esc(t('alert.restart'))}">↻</button>`}
         <button data-al="del" data-id="${a.id}" title="${esc(t('common.delete'))}" aria-label="${esc(t('common.delete'))}">×</button>
       </div></div>`;
@@ -1357,6 +1507,7 @@ $('#al-rows').addEventListener('click', (e) => {
   if (b) {
     if (b.dataset.al === 'del') alerts.remove(b.dataset.id);
     if (b.dataset.al === 'rearm') alerts.rearm(b.dataset.id);
+    if (b.dataset.al === 'line') openAlertLineDialog(b.dataset.id);
     return;
   }
   const row = e.target.closest('[data-al-sym]');
@@ -1366,7 +1517,7 @@ $('#al-add').addEventListener('click', () => openAlertDialog());
 $('#al-clear').addEventListener('click', () => alerts.clearTriggered());
 $('#alert-btn').addEventListener('click', () => openAlertDialog());
 
-function openAlertDialog(symbol = activeView?.state.symbol, price = null) {
+function openAlertDialog(symbol = activeView?.state.symbol, price = null, precision = null) {
   if (!symbol) return;
   alertSymbol = symbol;
   $('#al-symbol').textContent = displayTicker(symbol);
@@ -1376,9 +1527,11 @@ function openAlertDialog(symbol = activeView?.state.symbol, price = null) {
     p = v?.lastBar.close ?? watchlistList.lastPrice(symbol) ?? null;
   }
   const v = views.find((x) => x.state.symbol === symbol);
-  const decimals = v?.meta.precision ?? (p != null ? smartDecimals(p) : 2);
+  const decimals = precision ?? v?.meta.precision ?? (p != null ? smartDecimals(p) : 2);
   $('#al-price').value = p != null ? Number(p).toFixed(decimals) : '';
   $('#al-msg').value = '';
+  fillAlertLineFields('al-line-');
+  closeAlertLineDialog();
   alertModal.hidden = false;
   $('#al-price').focus();
   $('#al-price').select();
@@ -1391,10 +1544,36 @@ $('#alert-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const price = Number($('#al-price').value);
   if (!alertSymbol || !Number.isFinite(price)) return;
-  alerts.add({ symbol: alertSymbol, condition: $('#al-cond').value, price, message: $('#al-msg').value.trim() });
+  alerts.add({ symbol: alertSymbol, condition: $('#al-cond').value, price, message: $('#al-msg').value.trim(),
+    line: readAlertLineFields('al-line-') });
   alertModal.hidden = true;
   toast(t('alert.set', { what: alertText($('#al-cond').value, displayTicker(alertSymbol), price) }));
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
+});
+
+function closeAlertLineDialog() {
+  alertLineModal.hidden = true;
+  alertLineId = null;
+}
+
+function openAlertLineDialog(id) {
+  const a = alerts.items.find((x) => x.id === id);
+  if (!a) return;
+  alertLineId = id;
+  alertModal.hidden = true;
+  const precision = views.find((x) => x.state.symbol === a.symbol)?.meta.precision ?? 0;
+  $('#al-edit-line-summary').textContent = `${displayTicker(a.symbol)} · ${formatNumber(a.price, Math.max(precision, smartDecimals(a.price)))}`;
+  fillAlertLineFields('al-edit-line-', a.line);
+  alertLineModal.hidden = false;
+  $('#al-edit-line-visible').focus();
+}
+
+alertLineModal.addEventListener('mousedown', (e) => { if (e.target === alertLineModal) closeAlertLineDialog(); });
+alertLineModal.querySelectorAll('.close').forEach((b) => b.addEventListener('click', closeAlertLineDialog));
+$('#alert-line-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (alertLineId && !alertLineModal.hidden) alerts.updateLine(alertLineId, readAlertLineFields('al-edit-line-'));
+  closeAlertLineDialog();
 });
 
 // ---------------------------------------------------------------------------
@@ -1418,13 +1597,15 @@ $('#symbol-btn').addEventListener('click', () => search.open('open'));
 // ---------------------------------------------------------------------------
 
 const isTyping = (e) => e.target instanceof Element && !!e.target.closest('input, textarea, select, [contenteditable]');
-const anyModal = () => !$('#search-modal').hidden || !indModal.hidden || !alertModal.hidden || !appearModal.hidden;
+const anyModal = () => !$('#search-modal').hidden || !indModal.hidden || !alertModal.hidden || !alertLineModal.hidden || !appearModal.hidden || !settingsModal.hidden;
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (search.isOpen) { search.close(); return; }
     if (!indModal.hidden) { indModal.hidden = true; return; }
     if (!alertModal.hidden) { alertModal.hidden = true; return; }
+    if (!alertLineModal.hidden) { closeAlertLineDialog(); return; }
     if (!appearModal.hidden) { appearModal.hidden = true; return; }
+    if (drawingKeyAction(e, { settingsOpen: !settingsModal.hidden }) === 'closeSettings') { settingsModal.hidden = true; return; }
     if (!layoutMenu.hidden || !toolMenu.hidden || !moreMenu.hidden) { layoutMenu.hidden = true; toolMenu.hidden = true; moreMenu.hidden = true; return; }
     if (tfBar.closeMenu()) return;
     if (settingsOpen()) { closeSettings(); return; }
@@ -1440,14 +1621,12 @@ document.addEventListener('keydown', (e) => {
     search.open('open');
     return;
   }
-  if ((e.key === 'Delete' || e.key === 'Backspace') && activeView.deleteSelectedDrawing()) { e.preventDefault(); return; }
-  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'd' && activeView.duplicateSelectedDrawing()) { e.preventDefault(); return; }
-  // Drawings: undo Ctrl+Z, redo Ctrl+Y or Ctrl+Shift+Z (Cmd on a Mac). In a text box they stay the box's own.
-  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-    const k = e.key.toLowerCase();
-    if (k === 'z' && !e.shiftKey && activeView.undoDrawing()) { e.preventDefault(); return; }
-    if (((k === 'z' && e.shiftKey) || (k === 'y' && !e.shiftKey)) && activeView.redoDrawing()) { e.preventDefault(); return; }
-  }
+  // Drawings: delete, duplicate Ctrl+D, undo Ctrl+Z, redo Ctrl+Y or Ctrl+Shift+Z (Cmd on a Mac); see js/key-actions.js.
+  const act = drawingKeyAction(e);
+  if (act === 'delete' && activeView.deleteSelectedDrawing()) { e.preventDefault(); return; }
+  if (act === 'duplicate' && activeView.duplicateSelectedDrawing()) { e.preventDefault(); return; }
+  if (act === 'undo' && activeView.undoDrawing()) { e.preventDefault(); return; }
+  if (act === 'redo' && activeView.redoDrawing()) { e.preventDefault(); return; }
   if (activeView.replay && !activeView.replayPick && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (e.key === 'ArrowRight') { activeView.pauseReplay(); activeView.replayStep(); e.preventDefault(); return; }
     if (e.key === 'ArrowDown') { activeView.toggleReplayPlay(); e.preventDefault(); return; }
@@ -1551,4 +1730,8 @@ setTimeout(updateCheck, 5000);
 // Downloaded history: the downloads indicator in the status bar (js/history-ui.js).
 if (!POPOUT) initHistoryUI({ openSettings });
 setInterval(updateCheck, 12 * 3600 * 1000);
-$('#set-updates').addEventListener('change', (e) => { store.set('updateCheck', e.target.checked); updateCheck(); });
+$('#set-updates').addEventListener('change', (e) => {
+  store.set('updateCheck', e.target.checked);
+  if (!e.target.checked) { window.wicklineDesktop?.cancelUpdate?.()?.catch?.(() => {}); selfRel = null; } // opted out: stop a download and the install at quit
+  updateCheck();
+});
