@@ -58,10 +58,13 @@ const engine = () => ({ run: (...args) => { call = args; return Promise.resolve(
 const env = { engine, scriptStore, canRunCommunity: () => true, t: k => k, SCRIPT_MIN_MS: 0 };
 const bars = [{ time: 28800, open: 1, high: 1, low: 1, close: 1, volume: 1 }];
 const entry = { inst: { id: 'i', scriptId: 's', params: {} } };
-const view = { bars, meta: { tzOffset: 28800 }, state: { symbol: 'BTC' }, tf: { sec: 60 }, live: new Map([['i', entry]]), applyScriptResult() {} };
+const benchmarkCloses = { 'YAHOO:QQQ': [123] };
+const view = { bars, meta: { tzOffset: 28800 }, state: { symbol: 'BTC' }, tf: { sec: 60 }, live: new Map([['i', entry]]),
+  scriptBenchmarks: { closes: () => benchmarkCloses }, applyScriptResult() {} };
 check('ordinary chart run forwards its bars and metadata', () => {
   method('public/js/chart-view.js', 'runScript', '\n  applyScriptResult(', env).call(view, entry, true);
   assert.equal(call[1], bars); assert.equal(call[3].tzOffset, 28800);
+  assert.equal(call[3].compareCloses, benchmarkCloses);
 });
 await Promise.resolve(); await Promise.resolve();
 check('external range bars use their metadata, never the current chart offset', () => {
@@ -73,7 +76,10 @@ check('external range bars use their metadata, never the current chart offset', 
 const compile = method('public/js/script-editor.js', 'compile', '\n  async save(', { engine, sampleBars: () => bars, t: k => k });
 for (const active of [view, { ...view, bars: [] }, null]) {
   await compile.call({ getView: () => active, text: { value: '' }, print() {}, current: 's' });
-  check(`editor preview ${active?.bars?.length ? 'chart' : 'sample'} metadata`, () => assert.equal(call[3].tzOffset, active?.bars?.length ? 28800 : 0));
+  check(`editor preview ${active?.bars?.length ? 'chart' : 'sample'} metadata`, () => {
+    assert.equal(call[3].tzOffset, active?.bars?.length ? 28800 : 0);
+    if (active?.bars?.length) assert.equal(call[3].compareCloses, benchmarkCloses);
+  });
 }
 const handle = {};
 await loadRangeBars('BTC', { id: '1m', sec: 60 }, 0, 30000, { run: handle, deps: {
@@ -166,6 +172,16 @@ check('UTC works alongside upstream color inputs and text-only markers', () => {
   assert.equal(r.plots[0].values[0], 1700000000 - 28800);
   assert.equal(r.markers[0].size, 0);
   assert.equal(r.markers[0].text, 'UTC');
+});
+check('UTC and fork indicator extensions coexist in one worker execution', () => {
+  const r = execute(`plot(time_utc); plot(compareClose('YAHOO:QQQ'), { legend: false });
+    dashboard({ status: 'READY', tone: 'positive' });`,
+    { tzOffset: 28800, compareCloses: { 'YAHOO:QQQ': [123, 124] } });
+  assert.deepEqual([...r.plots[0].values], [1700000000 - 28800, 1700003600 - 28800]);
+  assert.deepEqual([...r.plots[1].values], [123, 124]);
+  assert.equal(r.plots[1].legend, false);
+  assert.deepEqual(r.benchmarks, ['YAHOO:QQQ']);
+  assert.equal(r.meta.dashboard.status, 'READY');
 });
 for (const lang of ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'de', 'es', 'fr', 'it', 'pt-BR']) {
   const dict = (await import(`../public/js/lang/${lang}.js`)).default;
