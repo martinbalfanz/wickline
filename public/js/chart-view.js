@@ -12,6 +12,8 @@ import { PriceAxisActions } from './price-axis-actions.js';
 import { alertLineStyle, alertAtCoordinate, ALERT_LINE_ID_PREFIX } from './alert-line-style.js';
 import { applyEntryVisibility, isHidden, setHiddenFlag, syncMarkers } from './entry-visibility.js';
 import { closeFibPanel, fibPanelId, openFibPanel } from './fib-panel.js';
+import { closeAvwapPanel, openAvwapPanel, avwapPanelId } from './avwap-panel.js';
+import { closeVpPanel, openVpPanel, vpPanelId } from './vp-panel.js';
 import { closePointEditor, editablePoints, openPointEditor, pointEditorId, refreshPointEditor } from './point-editor.js';
 import { STROKE_STYLES, STROKE_TOOLS, STROKE_WIDTH, clampWidth, strokeOf } from './stroke.js';
 import { BandFill, Countdown, TradeLines } from './primitives.js';
@@ -20,13 +22,15 @@ import { ScriptBenchmarks } from './benchmark-data.js';
 import { dashboardHtml, entryDashboardChanged } from './indicator-dashboard.js';
 import { focusLatestBars } from './viewport.js';
 import { canRunCommunity } from './community.js';
-import { LIMITS, coerceParam, coerceParams, safeColor } from './script-sanitize.js';
+import { LIMITS, coerceParams, normalizeColorInput, safeColor, validInputKey } from './script-sanitize.js';
+import { positionSettingsPanel, readSettingsInput, renderSettingsInputs, settingsKeydown, settingsLayout } from './script-settings.js';
 import { esc, formatNumber, formatVolume, uid, withAlpha, fixed, decimalComma, store } from './util.js';
 import { t, lang, locale } from './i18n.js';
 import { createTemplates, drawingStyleOf, stylePatch } from './templates.js';
 import { savedListHtml, bindSavedList, openPopover, closePopover, popoverOpen } from './saved-list.js';
 import { askConfirm } from './confirm-dialog.js';
 import { startDownload, whenDownloaded, formatBytes } from './history.js';
+import { chosenZone, clockSeconds, chartSeconds, crosshairText, tickText } from './time-display.js';
 
 const DAY = 86400;
 const FLUSH_MS = 100;        // live redraws at most ~10 times per second per chart
@@ -173,8 +177,8 @@ function normalizeIndicator(i) {
   if (i.type === 'script') {
     // The script declares its settings when it runs (applyScriptResult coerces them then); keep plain values.
     const params = {};
-    for (const [k, v] of Object.entries(i.params && typeof i.params === 'object' ? i.params : {})) {
-      if (/^in\d{1,3}$/.test(k) && (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string')) {
+    for (const [k, v] of Object.entries(i.params && typeof i.params === 'object' ? i.params : {}).slice(0, LIMITS.inputs)) {
+      if (validInputKey(k) && (typeof v === 'number' && Number.isFinite(v) || typeof v === 'boolean' || typeof v === 'string')) {
         params[k] = typeof v === 'string' ? v.slice(0, LIMITS.text) : v;
       }
     }
@@ -263,7 +267,7 @@ function plotColor(inst, plot) {
 }
 
 /** Turns a script run result into an indicator definition the chart understands. */
-function scriptDef(res) {
+export function scriptDef(res) {
   return {
     name: res.meta.name,
     short: res.meta.short || res.meta.name,
@@ -271,14 +275,16 @@ function scriptDef(res) {
     precision: res.meta.precision ?? undefined,
     script: true,
     strategy: !!res.meta.strategy,
+    inputsInLegend: res.meta.inputsInLegend !== false,
     params: res.inputs.map((i) => ({
       key: i.key, label: i.title, def: i.def,
       type: i.type === 'number' ? undefined : i.type,
       options: i.options,
+      group: i.group, inline: i.inline, hideLabel: i.hideLabel, tooltip: i.tooltip,
       min: i.min ?? -1e12, max: i.max ?? 1e12,
       step: i.step ?? (Number.isInteger(i.def) ? 1 : 0.01),
     })),
-    plots: res.plots.map((p) => ({ key: p.key, title: p.title, color: p.color, colorsArr: p.colors, type: p.type, width: p.width, legend: p.legend !== false })),
+    plots: res.plots.map((p) => ({ key: p.key, title: p.title, color: p.color, colorsArr: p.colors, type: p.type, width: p.width, editable: p.editable !== false, legend: p.legend !== false })),
     levels: res.hlines.map((h) => h.price),
     levelColors: res.hlines.map((h) => h.color),
     fills: res.fills.map((f) => ({ ...f, consts: res.consts })),
@@ -289,28 +295,34 @@ function scriptDef(res) {
 // Indicator settings popover (one shared element for all charts)
 // ---------------------------------------------------------------------------
 
-const settings = { el: null, view: null, id: null };
+const settings = { el: null, view: null, id: null, anchor: null };
 
 function initSettings() {
   if (settings.el) return;
   settings.el = document.getElementById('ind-settings');
   const onEdit = (e) => settings.view?.onSettingsInput(settings.id, e.target);
   settings.el.addEventListener('input', onEdit);
-  settings.el.addEventListener('change', (e) => { if (e.target.type === 'checkbox' || e.target.tagName === 'SELECT') onEdit(e); });
+  settings.el.addEventListener('change', onEdit);
+  settings.el.addEventListener('keydown', (e) => settingsKeydown(e, settings.el, () => closeSettings(true)));
   settings.el.addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
-    if (act === 'close') closeSettings();
+    if (act === 'close') closeSettings(true);
     if (act === 'defaults') settings.view?.resetIndicator(settings.id);
   });
   document.addEventListener('mousedown', (e) => {
     if (!settings.el.hidden && !settings.el.contains(e.target) && !e.target.closest('[data-act="settings"]')) closeSettings();
   });
+  window.addEventListener('resize', () => {
+    if (!settings.el.hidden && settings.anchor) positionSettingsPanel(settings.el, settings.anchor, { width: window.innerWidth, height: window.innerHeight });
+  });
 }
 
-export function closeSettings() {
+export function closeSettings(restoreFocus = false) {
   if (settings.el) settings.el.hidden = true;
+  if (restoreFocus && settings.anchor?.isConnected) settings.anchor.focus();
   settings.view = null;
   settings.id = null;
+  settings.anchor = null;
 }
 
 export const settingsOpen = () => !!settings.el && !settings.el.hidden;
@@ -362,6 +374,7 @@ export class ChartView {
         <button data-db="labels" class="db-labels" hidden>${ICON_LABELS}</button>
         <button data-db="edit" title="${t('draw.edit')}" aria-label="${t('draw.edit')}" hidden>${ICON_EDIT}</button>
         <button data-db="fib" title="${t('common.settings')}" aria-label="${t('common.settings')}" hidden>${ICON_GEAR}</button>
+        <button data-db="avwap" title="${t('common.settings')}" aria-label="${t('common.settings')}" hidden>${ICON_GEAR}</button>
         <button data-db="tpl" title="${t('tpl.drawButton')}" aria-label="${t('tpl.drawButton')}" aria-haspopup="dialog">${ICON_TEMPLATE}</button>
         <button data-db="duplicate" title="${t('draw.duplicate')}" aria-label="${t('draw.duplicate')}">${ICON_DUPLICATE}</button>
         <button data-db="lock" title="${t('draw.lock')}" aria-label="${t('draw.lock')}" aria-pressed="false">${ICON_UNLOCK}</button>
@@ -403,14 +416,23 @@ export class ChartView {
       <div class="overlay error" hidden></div>`;
     host.append(this.el);
     this.chartEl = this.el.querySelector('.chart-host');
+    // The clock the labels use, read once: the settings dialog reloads the page after saving.
+    this.tzZone = chosenZone();
 
     this.chart = LWC.createChart(this.chartEl, {
       ...chartOptions(currentTheme),
       autoSize: true,
       // Month names and the crosshair's date in the UI language ('23 Nov '26'; 2026-11-23 in zh/ja).
-      localization: { locale, ...(lang === 'en' ? {} : { dateFormat: 'yyyy-MM-dd' }) },
+      localization: {
+        locale,
+        ...(lang === 'en' ? {} : { dateFormat: 'yyyy-MM-dd' }),
+        ...(this.tzZone ? { timeFormatter: (t) => crosshairText(this.meta, t, this.tzZone, this.tf?.daily, lang) } : {}),
+      },
       rightPriceScale: { borderColor: THEMES[currentTheme].border, scaleMargins: { top: 0.1, bottom: 0.12 } },
-      timeScale: { borderColor: THEMES[currentTheme].border, rightOffset: 10, barSpacing: 8, timeVisible: true, secondsVisible: false },
+      timeScale: {
+        borderColor: THEMES[currentTheme].border, rightOffset: 10, barSpacing: 8, timeVisible: true, secondsVisible: false,
+        ...(this.tzZone ? { tickMarkFormatter: (t, type) => tickText(this.meta, t, this.tzZone, this.tf?.daily, type, locale) } : {}),
+      },
     });
     this.main = null;
     this.bars = [];
@@ -732,7 +754,7 @@ export class ChartView {
       if (act === 'tpl') {
         const btn = e.target.closest('[data-db="tpl"]');
         if (popoverOpen('tpl-draw') && drawTpl.view === this) closeDrawTemplates();
-        else { closeFibPanel(); closePointEditor(); drawTpl.view = this; renderDrawTemplates(btn); }
+        else { closeFibPanel(); closeAvwapPanel(); closeVpPanel(); closePointEditor(); drawTpl.view = this; renderDrawTemplates(btn); }
       }
       if (act === 'lock') this.drawings.toggleLockSelected();
       if (act === 'labels') {
@@ -743,7 +765,12 @@ export class ChartView {
         const d = this.drawings.selected;
         if (d) this.hooks.onCreateAlert?.(this, d.p1.price);
       }
-      if (act === 'fib') this.toggleFibPanel(e.target.closest('[data-db="fib"]'));
+      if (act === 'fib') {
+        const anchor = e.target.closest('[data-db="fib"]');
+        if (this.drawings.selected?.type === 'vprofile') this.toggleVpPanel(anchor);
+        else this.toggleFibPanel(anchor);
+      }
+      if (act === 'avwap') this.toggleAvwapPanel(e.target.closest('[data-db="avwap"]'));
       if (act === 'edit') this.togglePointEditor(e.target.closest('[data-db="edit"]'));
     });
     bar.querySelector('.db-text').addEventListener('input', (e) => this.drawings.updateSelected({ text: e.target.value }));
@@ -770,10 +797,38 @@ export class ChartView {
     });
   }
 
+  toggleAvwapPanel(anchor) {
+    const d = this.drawings.selected;
+    if (!d || d.type !== 'avwap') return;
+    if (avwapPanelId() === d.id) { closeAvwapPanel(); return; }
+    closeFibPanel(); closeVpPanel(); closeSettings(); closeDrawTemplates();
+    openAvwapPanel(anchor, d, {
+      onChange: (avwap) => this.drawings.updateSelected({ avwap }),
+      onReset: () => this.drawings.updateSelected({ avwap: undefined }),
+    });
+  }
+
+  /** The gear on a selected volume profile: its placement, size, labels and colors (vp-panel.js). */
+  toggleVpPanel(anchor) {
+    const d = this.drawings.selected;
+    if (!d || d.type !== 'vprofile') return;
+    if (vpPanelId() === d.id) { closeVpPanel(); return; }
+    closeFibPanel();
+    closeAvwapPanel();
+    closeSettings();
+    closeDrawTemplates();
+    openVpPanel(anchor, d, {
+      onChange: (vp) => this.drawings.updateSelected({ vp }),
+      onReset: () => this.drawings.updateSelected({ vp: undefined }),
+    });
+  }
+
   /** Exact prices, dates and a label for the selected drawing (issue #6; point-editor.js). */
   openPointEditorFor(d, anchor) {
     if (!d || !editablePoints(d).length) return;
     closeFibPanel();
+    closeAvwapPanel();
+    closeVpPanel();
     closeSettings();
     closeDrawTemplates();
     openPointEditor(anchor, d, {
@@ -781,6 +836,8 @@ export class ChartView {
       daily: this.tf.daily,
       precision: this.meta?.precision ?? 2,
       decimalComma: (1.5).toLocaleString(locale).includes(','),
+      toDisplay: (t) => clockSeconds(this.meta, t, this.tzZone, this.tf.daily),
+      fromDisplay: (t) => chartSeconds(this.meta, t, this.tzZone, this.tf.daily),
       onChange: (patch) => this.drawings.updateSelected(patch),
     });
   }
@@ -796,6 +853,8 @@ export class ChartView {
     const bar = this.q('.draw-bar');
     bar.hidden = !d;
     if (!d || fibPanelId() !== d.id) closeFibPanel(); // the panel belongs to the Fib that was selected
+    if (!d || avwapPanelId() !== d.id) closeAvwapPanel();
+    if (!d || vpPanelId() !== d.id) closeVpPanel(); // likewise for a volume profile
     if (drawTpl.view === this && (!d || drawTpl.id !== d.id)) closeDrawTemplates(); // and the templates to that drawing
     if (!d || pointEditorId() !== d.id) closePointEditor();
     else refreshPointEditor(d); // dragged or edited: show the new values
@@ -825,10 +884,11 @@ export class ChartView {
       if (document.activeElement !== input) input.value = width;
     }
     bar.querySelector('[data-db="alert"]').hidden = !(d.type === 'hline' || d.type === 'hray');
-    bar.querySelector('.db-colors').hidden = ['fib', 'long', 'short', 'measure'].includes(d.type);
+    bar.querySelector('.db-colors').hidden = ['fib', 'vprofile', 'long', 'short', 'measure'].includes(d.type);
     const labels = bar.querySelector('[data-db="labels"]');
     labels.hidden = !['long', 'short', 'avwap'].includes(d.type); // a Fib's labels are in its settings
-    bar.querySelector('[data-db="fib"]').hidden = d.type !== 'fib';
+    bar.querySelector('[data-db="fib"]').hidden = !['fib', 'vprofile'].includes(d.type);
+    bar.querySelector('[data-db="avwap"]').hidden = d.type !== 'avwap';
     bar.querySelector('[data-db="edit"]').hidden = !editablePoints(d).length;
     const lock = bar.querySelector('[data-db="lock"]');
     lock.classList.toggle('on', !!d.locked);
@@ -1733,7 +1793,7 @@ export class ChartView {
       for (const entry of this.live.values()) for (const { api } of entry.series) api.setData([]);
       this.seriesLen = 0;
       this.drawings.setContext(this.state.symbol, tf.sec);
-      this.drawings.setBars(this.bars);
+      this.drawings.setBars(this.bars, 10 ** -(this.meta?.precision ?? 2));
       this.setStatus('error');
       this.showError(e.message || String(e), e.code);
       this.updateTitle();
@@ -1890,7 +1950,7 @@ export class ChartView {
     }
     for (const e of this.compareEntries.values()) this.renderCompare(e);
     this.seriesLen = this.bars.length;
-    this.drawings.setBars(this.bars);
+    this.drawings.setBars(this.bars, 10 ** -(this.meta?.precision ?? 2));
     this.chart.applyOptions({ timeScale: { timeVisible: !this.tf.daily } });
     if (resetView && this.bars.length) this.resetView();
     this.updateLegend(this.lastCrosshair);
@@ -1997,10 +2057,14 @@ export class ChartView {
     }
     const lastNew = newBars[newBars.length - 1].time;
     const times = new Set(newBars.map((b) => b.time));
+    // 24/5: the overnight history comes 15 minutes late, after candles built from live trades, so official
+    // bars can be missing among them (the feed says when: lateBars). Then take the official tail too.
+    const end = this.bars[this.bars.length - 1].time;
+    const late = !!this.feed?.lateBars && newBars.some((b) => b.time < end && this.indexOfTime(b.time) < 0);
 
     for (let i = this.bars.length - 1; i >= 0 && this.bars[i].time >= first; i--) {
       const t = this.bars[i].time;
-      if (t <= lastNew && !times.has(t)) {
+      if (late || (t <= lastNew && !times.has(t))) {
         // Bars built from ticks don't line up with the official ones: take the official tail.
         const ahead = this.bars.filter((b) => b.time > lastNew);
         this.bars = this.bars.filter((b) => b.time < first).concat(newBars.map((b) => ({ ...b })), ahead);
@@ -2057,7 +2121,7 @@ export class ChartView {
       console.warn('Live update fell back to a full redraw:', e);
       this.renderAll(false);
     }
-    this.drawings.setBars(this.bars);
+    this.drawings.setBars(this.bars, 10 ** -(this.meta?.precision ?? 2));
     this.updateLegend(this.lastCrosshair);
     this.updateQuickTrade();
     this.hooks.onUpdate?.(this);
@@ -2078,7 +2142,8 @@ export class ChartView {
     this.q('.rp-banner').hidden = false;
     this.q('.rp-pick').hidden = false;
     this.q('.replay-bar').hidden = true;
-    this.q('.rp-date').value = new Date(this.bars[Math.max(0, this.bars.length - 100)].time * 1000).toISOString().slice(0, 16);
+    const startT = clockSeconds(this.meta, this.bars[Math.max(0, this.bars.length - 100)].time, this.tzZone, this.tf.daily);
+    this.q('.rp-date').value = new Date(startT * 1000).toISOString().slice(0, 16);
     this.movePick(null);
     this.hooks.onReplay?.(this, 'pick');
     return true;
@@ -2123,9 +2188,10 @@ export class ChartView {
 
   /** Starts at a date (loading older history when it's further back than the chart has). */
   async replayToDate(value) {
-    // The box shows chart time (exchange time for stocks), the same as the time axis.
-    const target = value ? Date.parse(`${value}:00Z`) / 1000 : NaN;
-    if (!Number.isFinite(target)) return;
+    // The box uses the same clock as the time axis.
+    const raw = value ? Date.parse(`${value}:00Z`) / 1000 : NaN;
+    if (!Number.isFinite(raw)) return;
+    const target = chartSeconds(this.meta, raw, this.tzZone, this.tf.daily);
     const gen = this.loadGen;
     const from = target - 300 * this.tf.sec; // some history before the replay's start
     // Further back than the chart: with downloaded history, play from a window around the date (only
@@ -2277,7 +2343,8 @@ export class ChartView {
     play.innerHTML = r.playing ? ICON_PAUSE : ICON_PLAY;
     play.classList.toggle('on', r.playing);
     const t = this.lastBar?.time;
-    const d = t != null ? new Date(t * 1000) : null;
+    const shown = t != null ? clockSeconds(this.meta, t, this.tzZone, this.tf.daily) : null;
+    const d = shown != null ? new Date(shown * 1000) : null;
     const pad = (x) => String(x).padStart(2, '0');
     bar.querySelector('.rp-time').textContent = d
       ? `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}${this.tf.daily ? '' : ` ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`}`
@@ -2471,6 +2538,7 @@ export class ChartView {
   }
 
   entryLabel(entry) {
+    if (entry.def?.inputsInLegend === false) return entry.def.short || entry.def.name;
     if (entry.def) return indicatorLabel(entry.def, entry.inst);
     return entry.name || scriptStore.get(entry.inst.scriptId)?.name || t('chart.script');
   }
@@ -2604,29 +2672,22 @@ export class ChartView {
 
   // --- indicator settings ----------------------------------------------------------
   openSettings(id, anchor) {
+    initSettings();
     const entry = this.live.get(id);
     if (!entry?.def) return;
     const { inst, def } = entry;
     const el = settings.el;
-    const colorPlots = def.plots.filter((p) => !p.colorFn && !p.colorsArr);
-    // Every value is escaped: settings come from saved state and from scripts (see coerceParams).
-    const field = (p) => {
-      const v = inst.params[p.key] ?? p.def;
-      const key = esc(p.key);
-      if (p.type === 'select') {
-        return `<select data-param="${key}">${(p.options || []).map((o) => `<option value="${esc(o)}"${o === v ? ' selected' : ''}>${esc(optionLabel(p, o))}</option>`).join('')}</select>`;
-      }
-      if (p.type === 'bool') return `<input type="checkbox" data-param="${key}"${v ? ' checked' : ''}>`;
-      if (p.type === 'color') return `<input type="color" data-param="${key}" value="${esc(coerceParam(v, p))}">`;
-      if (p.type === 'text') return `<input type="text" data-param="${key}" value="${esc(v)}">`;
-      return `<input type="number" data-param="${key}" value="${esc(v)}" min="${esc(p.min)}" max="${esc(p.max)}" step="${esc(p.step)}">`;
-    };
+    const colorPlots = def.plots.filter((p) => p.editable !== false && !p.colorFn && !p.colorsArr);
+    el.classList.toggle('script-settings-grouped', settingsLayout(def.params).grouped);
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-labelledby', 'study-settings-title');
+    // The reusable renderer escapes script metadata and keeps the existing data-param edit path.
     el.innerHTML = `
-      <div class="pop-title">${esc(def.name)}</div>
-      ${def.params.map((p) => `<label class="pop-field"><span>${esc(p.label)}</span>${field(p)}</label>`).join('')}
+      <div class="pop-title" id="study-settings-title">${esc(def.name)}</div>
+      ${renderSettingsInputs(def.params, inst.params, { optionLabel, normalizeColorInput })}
       ${colorPlots.map((p) => `
         <label class="pop-field"><span>${t('chart.plotColor', { title: esc(p.title) })}</span>
-          <input type="color" data-color="${esc(p.key)}" value="${/^#[0-9a-f]{6}$/i.test(plotColor(inst, p)) ? plotColor(inst, p) : '#4FA3F7'}">
+          <input type="color" data-color="${esc(p.key)}" aria-label="${esc(t('chart.plotColor', { title: p.title }))}" title="${esc(t('chart.plotColor', { title: p.title }))}" value="${normalizeColorInput(plotColor(inst, p)) || '#4FA3F7'}">
         </label>`).join('')}
       ${!def.params.length && !colorPlots.length ? `<p class="pop-note">${t('chart.noSettings')}</p>` : ''}
       <div class="pop-actions">
@@ -2636,9 +2697,9 @@ export class ChartView {
     el.hidden = false;
     settings.view = this;
     settings.id = id;
-    const r = anchor.getBoundingClientRect();
-    el.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - el.offsetWidth - 12))}px`;
-    el.style.top = `${Math.max(8, Math.min(r.bottom + 6, window.innerHeight - el.offsetHeight - 12))}px`;
+    settings.anchor = anchor;
+    positionSettingsPanel(el, anchor, { width: window.innerWidth, height: window.innerHeight });
+    el.querySelector('input, select, textarea, button')?.focus({ preventScroll: true });
   }
 
   onSettingsInput(id, t) {
@@ -2647,23 +2708,21 @@ export class ChartView {
     if (t.dataset.param) {
       const spec = entry.def.params.find((p) => p.key === t.dataset.param);
       if (!spec) return;
-      let v;
-      if (spec.type === 'bool') v = t.checked;
-      else if (spec.type === 'color') v = coerceParam(t.value, spec);
-      else if (spec.type === 'select' || spec.type === 'text') v = t.value.slice(0, LIMITS.text);
-      else {
-        v = Number(t.value);
-        if (t.value === '' || !Number.isFinite(v) || v < spec.min || v > spec.max) return;
-        if (spec.step >= 1) v = Math.round(v);
-      }
+      const v = readSettingsInput(spec, t, { normalizeColorInput, textLimit: LIMITS.text });
+      t.setAttribute('aria-invalid', String(v === undefined));
+      const current = Object.hasOwn(entry.inst.params, spec.key) ? entry.inst.params[spec.key] : undefined;
+      if (v === undefined || v === (current ?? spec.def)) return;
       entry.inst.params[spec.key] = v;
       if (this.bars.length) this.computeAndSet(entry);
       const name = entry.row?.querySelector('.lg-name');
       if (name) name.textContent = this.entryLabel(entry);
     } else if (t.dataset.color) {
-      entry.inst.colors = { ...entry.inst.colors, [t.dataset.color]: t.value };
-      entry.series.find((x) => x.plot.key === t.dataset.color)?.api.applyOptions({ color: t.value });
-    }
+      const plot = entry.def.plots.find((p) => p.key === t.dataset.color && p.editable !== false && !p.colorFn && !p.colorsArr);
+      const color = normalizeColorInput(t.value);
+      if (!plot || !color || color === entry.inst.colors?.[plot.key]) return;
+      entry.inst.colors = { ...entry.inst.colors, [plot.key]: color };
+      entry.series.find((x) => x.plot.key === plot.key)?.api.applyOptions({ color });
+    } else return;
     this.updateLegend(this.lastCrosshair);
     this.hooks.onChange?.(this);
   }
