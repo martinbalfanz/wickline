@@ -95,11 +95,12 @@ A free, open-source charting platform.
   - Or type a number on the chart (45, 240, 4h, 1D) and press Enter.
 - **Display:**
   - Log or percent scale.
+  - **Chart time** (⚙ → Chart time): the time axis, crosshair, replay clock and strategy tester in the exchange's own time (the default), your computer's, UTC, or a named zone, which the settings list shows with its distance from UTC. The status-bar clock and the panels' updated time follow it when you pick a zone; with exchange time they stay on the computer's clock. Daily and longer charts keep their session dates.
   - **Compare** other symbols on the same chart.
   - A bar-close countdown.
   - Light and dark themes, with five presets (Crimson, Ember, Dusk, Signal, Ink).
   - **Every color is yours to pick:** accent, background, panels, text, chart background, grid, crosshair, up/down candles, wicks and line charts. Open the palette button in the header.
-- **Extended hours:** on intraday stock charts, pre-market and after-hours trades build candles too, with full history (the **Ext** button turns it off). Overnight trades (20:00–04:00 New York time) have no free candle history, so they show as an "Overnight" price line, as do all extended-hours trades on daily and longer charts.
+- **Extended hours:** on intraday stock charts, pre-market and after-hours trades build candles too, with full history (the **Ext** button turns it off). Overnight trades (20:00–04:00 New York time) have no free candle history, so they show as an "Overnight" price line, as do all extended-hours trades on daily and longer charts. With an Alpaca key, the **24/5** button (off by default) shows the overnight session as candles too: its history comes from Alpaca's overnight bars (15 minutes delayed, like the rest of the free plan), the newest minutes from live trades.
 
 **Indicators**
 - **100 built in, by category:**
@@ -148,9 +149,10 @@ A free, open-source charting platform.
 **Drawing & alerts**
 - **Drawing tools:**
   - **Lines:** trend line, ray, extended line, arrow.
-  - **Levels:** horizontal line, horizontal ray, vertical line, anchored VWAP (the volume-weighted average price from the bar you click on).
+  - **Levels:** horizontal line, horizontal ray, vertical line, anchored VWAP (the volume-weighted average price from the bar you click on). An anchored VWAP can also show selectable 1σ/2σ/3σ deviation bands (volume-weighted standard deviation), with its own gear panel.
   - **Shapes & text:** rectangle, parallel channel, text.
   - **Arrow symbols:** up and down arrows with an optional label (a count, a note…) and an adjustable size; the label and the arrow scale together.
+  - **Volume:** fixed-range volume profile — click the start and end bars to see volume by price, with POC and the value area (VAH/VAL). It stays anchored to that range and recalculates if you drag either end. Its gear sets placement (bars grow left or right), width (% of the box), row layout (a fixed number of rows, or ticks per row), volume type (up/down or total), how a bar's volume spreads across rows (uniform, or a normal curve centred in the bar), value-area volume %, the up/down and value-area colors, and which of VAH, VAL, POC to show — each level has its own line-color picker.
   - **Analysis:** Fibonacci retracement, measure, long position, short position (click the entry, then the target; or click twice in one spot for a ready-made one).
 - **Editing:** drag drawings and their handles. Change colors from the drawing's toolbar, and hide the labels of a position or anchored VWAP there too. Duplicate a drawing (`Ctrl+D`), or lock it so it can't be dragged by accident (it can still be edited and deleted).
 - **Style templates:** the bookmark button in a drawing's toolbar saves its look (color, line style, thickness, Fib levels) under a name for that tool, and applies a saved one to the selected drawing. **Use for new drawings** makes it the look every new drawing of that tool starts with; **Reset default** goes back to the standard look.
@@ -187,7 +189,7 @@ A free, open-source charting platform.
 
 Not sure which Mac you have? Apple menu → **About This Mac**: "Chip: Apple M…" is Apple silicon, "Processor: … Intel" is Intel.
 
-The app isn't code-signed, because signing certificates cost money, so the first launch shows a warning:
+The app isn't code-signed yet (see [Code signing policy](#code-signing-policy)), so the first launch shows a warning:
 - **Windows:** in the "Windows protected your PC" message, click **More info → Run anyway**.
 - **macOS:** drag Wickline into Applications and open it. When macOS says it can't verify the app, don't click **Move to Trash**: click **Cancel** (or **Done**), then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. On macOS 14 and older, right-clicking the app and choosing **Open** also works.
 - **macOS says the app "is damaged"** (versions before 0.1.6 did this on Apple silicon): run `xattr -cr /Applications/Wickline.app` in Terminal. That removes the "downloaded from the internet" flag.
@@ -257,7 +259,7 @@ npm start          # http://localhost:5173 — PORT=8080 HOST=0.0.0.0 npm start 
 A chart first loads a recent stretch, and you can scroll or replay further back. The older bars are downloaded and kept on your computer, so each month downloads once and then works offline.
 
 - **Crypto** (Binance and Binance Futures, charts under an hour): minute bars back to 2017 from Binance's public archive, each file checked against its published checksum. Hourly and longer charts page back through the exchange as before.
-- **US stocks and ETFs, with a free [Alpaca](https://alpaca.markets) key:** 1-minute bars back to 2016. Add the key under ⚙ (Data sources) → **Alpaca**. It's kept on your computer and sent only to Alpaca.
+- **US stocks and ETFs, with a free [Alpaca](https://alpaca.markets) key:** 1-minute bars back to 2016. Add the key under ⚙ (Data sources) → **Alpaca**. It's kept on your computer and sent only to Alpaca. With **24/5** on, the overnight session's bars (Blue Ocean, since September 2024) download too, as a small series of their own.
 - **Without a key:** Yahoo's intraday history is short (1-minute bars for about 30 days, 5- to 30-minute for 60 days, hourly for about two years). Wickline fetches all of it and keeps what it has seen, so a chart's history grows from the day you start using it. Scroll back to where it ends on a US stock and a bar offers to add the free key; once it's added, the older bars load right away.
 - **Replay far back:** a replay years back plays from a window around its date and downloads more as it goes, so only the months it reaches are needed.
 - **Backtests over a date range** (Strategy Tester → Date range) download the months they need first, showing their progress.
@@ -309,6 +311,7 @@ A static site can also skip the key by pointing at someone's running server unde
 | `Alt+T` · `Alt+H` · `Alt+V` | Trend line · horizontal line · vertical line |
 | `Alt+R` · `Alt+C` · `Alt+X` | Rectangle · parallel channel · text |
 | `Alt+F` · `Alt+M` · `Alt+W` | Fib retracement · measure · anchored VWAP |
+| `Alt+P` | Fixed-range volume profile |
 | `Alt+↑` · `Alt+↓` | Arrow up · arrow down (type its label right after placing it) |
 | `Shift` (while drawing) | Snap the line you are placing or dragging to 0° |
 | `Alt+Enter` | Maximize / restore the active chart |
@@ -525,6 +528,7 @@ Web app (public/, plain static files), in the window or any browser:
 | `lib/tz.mjs`, `lib/clean-bars.mjs`, `lib/search-aliases.mjs` | Each bar at its own day's exchange offset (daylight saving); cleaning Yahoo's bars (bad prints, forex closes and one-price minutes, stale histories); extra search answers (XAUUSD → gold futures). |
 | `public/js/point-editor.js`, `favorite-tools.js` | A drawing's exact prices, dates and label; favorite drawing tools and their floating bar. |
 | `public/js/drawings.js`, `primitives.js` | Drawing tools, shaded bands and the countdown, drawn through the chart library's plugin API. |
+| `public/js/volume-profile.js` | Fixed-range volume profile: volume by price bucket, point of control and the 70% value area (pure, unit-tested). |
 | `public/js/markets.js`, `market-browser.js`, `quote-list.js`, `watchlist.js`, `alerts.js`, `search.js` | Markets catalog, the fast-scrolling markets list, the watchlist (its order and sections), alerts, symbol search. |
 | `public/js/screener.js`, `heatmap.js`, `news.js` | The Screener, Heatmap (a squarified treemap) and News panels. |
 | `public/js/cryptocap.js`, `lib/cryptocap.mjs` | Crypto market cap and dominance (`CRYPTOCAP:` symbols): the chart feed, search rows and watchlist quotes; on the server, CoinMarketCap's daily data kept on disk and the indices built from it (pure parts unit-tested). |
@@ -555,7 +559,7 @@ Charts are rendered with [TradingView Lightweight Charts™](https://www.trading
   - Prices on screen update live. % change can lag by a session; for real-time movers, use the screeners (server).
 - **When charts move:** only while their market trades.
   - Crypto trades 24/7; forex around the clock on weekdays.
-  - Stocks: intraday candles include pre-market and after-hours trades (turn off with **Ext**). Overnight trades, and extended-hours trades on daily and longer charts, show as a separate price line.
+  - Stocks: intraday candles include pre-market and after-hours trades (turn off with **Ext**). Overnight trades, and extended-hours trades on daily and longer charts, show as a separate price line (with an Alpaca key, **24/5** makes the overnight session candles too).
 - **News** comes from the outlets' public RSS feeds. Wickline shows each headline and links to the article on the outlet's site. The economic and earnings calendars come from Yahoo (unofficial, like its prices), and Fed meeting dates from the Federal Reserve's website. Yahoo's free data has no forecasts for most releases (none outside the US), so that column usually stays empty. Earnings outside the US show EPS in the company's own currency and market caps converted to dollars. A few countries' releases have no fixed day yet; those show as "TBC".
 - **Alerts** are checked while Wickline is open (the app or a browser tab). Nothing runs in the cloud.
 - **Paper trading** fills orders while Wickline is open, at the prices it receives. When the price moves past a level between two live trades, a limit order (or take profit) fills at its own price and a stop (or stop loss) fills at the next trade, like a real stop would with slippage. In a replay it walks each candle open → low → high → close for a rising candle (open → high → low → close for a falling one), and fills a gap at the open. P&L is in each market's own currency and isn't converted.
@@ -565,7 +569,6 @@ Charts are rendered with [TradingView Lightweight Charts™](https://www.trading
 
 ## Roadmap ideas
 
-- Volume profile and anchored VWAP
 - Order flow for crypto (footprint charts, order book depth)
 - Alerts on indicator values and script conditions
 - More drawing tools (Fibonacci extensions, pitchfork, brush)
@@ -573,6 +576,20 @@ Charts are rendered with [TradingView Lightweight Charts™](https://www.trading
 - More data sources (e.g. Kraken, OKX, or keyed providers like Alpaca/Polygon)
 
 Contributions are welcome. Open an issue or a pull request.
+
+## Code signing policy
+
+Windows releases are set to be signed for free through [SignPath.io](https://about.signpath.io), with a certificate by [SignPath Foundation](https://signpath.org). The application is pending, so current downloads are still unsigned.
+
+- Only files built by GitHub Actions from this repository's public code are signed. Nothing built on a personal computer is signed.
+- Committers and approvers: [keptaduona](https://github.com/keptaduona). Committers may change the code without another review.
+- Reviewers: every pull request from outside contributors is reviewed by [keptaduona](https://github.com/keptaduona) before it is merged.
+- Each release is signed only after [keptaduona](https://github.com/keptaduona) approves the signing request.
+- Everyone with commit or signing rights uses two-factor sign-in on GitHub and SignPath.
+
+### Privacy
+
+Wickline has no analytics or telemetry and no account. It only connects to the services you use: the market data sources you pick (Yahoo, Binance, Coinbase and others), a broker or data provider you add your own key for, GitHub for the update check (which you can turn off) and the community script library, and a proxy if you set one. This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
 ## License
 

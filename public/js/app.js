@@ -2,7 +2,7 @@
 // (watchlist, markets, alerts), search, indicators dialog, script editor, pop-out windows
 // and keyboard shortcuts. Each chart is a ChartView.
 
-import { parseSymbol, displayTicker, SOURCES, loadUniverse, extendedHours } from './datafeed.js';
+import { parseSymbol, displayTicker, SOURCES, loadUniverse, extendedHours, overnightHours } from './datafeed.js';
 import { tfById, tfIdOf } from './timeframes.js';
 import { TimeframeBar, IntervalBox } from './timeframe-ui.js';
 import { INDICATORS, CATEGORIES, categoryLabel } from './indicators.js';
@@ -34,6 +34,7 @@ import {
   setCommunityView, likeUrl, isOfficial, authorLabel,
 } from './community.js';
 import { settings, apiUrl, dataMode } from './env.js';
+import { chosenZone, utcSuffix } from './time-display.js';
 import { tdCheckKey } from './twelvedata.js';
 import { checkForUpdate } from './update.js';
 import { initHistoryUI, openHistorySettings } from './history-ui.js';
@@ -86,6 +87,8 @@ const TOOL_ICONS = {
   long: svg(`<rect x="4" y="4" width="16" height="8" ${S}/><rect x="4" y="12" width="16" height="6" ${S} stroke-dasharray="2 2"/><path d="M12 9V6" ${S}/>`),
   // Anchored VWAP: a pin at the anchor and the average curving away from it.
   avwap: svg(`<path d="M5 17c4 0 5-7 9-7s3 3 6 3" ${S}/>${dot(5, 17)}<path d="M5 21v-4" ${S}/>`),
+  // Fixed-range volume profile: a histogram beside the selected range.
+  vprofile: svg(`<path d="M4 21h16" ${S}/><rect x="6" y="13" width="3" height="7" fill="currentColor"/><rect x="11" y="7" width="3" height="13" fill="currentColor"/><rect x="16" y="10" width="3" height="10" fill="currentColor"/>`),
   short: svg(`<rect x="4" y="6" width="16" height="6" ${S} stroke-dasharray="2 2"/><rect x="4" y="12" width="16" height="8" ${S}/><path d="M12 15v3" ${S}/>`),
   arrowUp: svg(`<path d="M12 3.5l7 8h-4.2v9h-5.6v-9H5z" fill="currentColor"/>`),
   arrowDown: svg(`<path d="M12 20.5l7-8h-4.2v-9H9.2v9H5z" fill="currentColor"/>`),
@@ -97,11 +100,12 @@ const magnetIcon = (mode) => svg(`<path d="M7 9v2a5 5 0 0 0 10 0V9" stroke="curr
     + (mode === 'strong' ? '<circle cx="14.5" cy="20.5" r="1.4" fill="currentColor"/>' : '')));
 const MAGNET_LABEL = { off: t('app.tool.magnetOff'), weak: t('app.tool.magnetWeak'), strong: t('app.tool.magnetStrong') };
 let magnetMode = MAGNET_MODES.includes(store.get('magnet', 'off')) ? store.get('magnet', 'off') : 'off';
-const TOOL_KEYS = { trend: 'Alt+T', hline: 'Alt+H', vline: 'Alt+V', rect: 'Alt+R', fib: 'Alt+F', channel: 'Alt+C', measure: 'Alt+M', text: 'Alt+X', avwap: 'Alt+W', arrowUp: 'Alt+↑', arrowDown: 'Alt+↓' };
+const TOOL_KEYS = { trend: 'Alt+T', hline: 'Alt+H', vline: 'Alt+V', rect: 'Alt+R', fib: 'Alt+F', channel: 'Alt+C', measure: 'Alt+M', text: 'Alt+X', avwap: 'Alt+W', vprofile: 'Alt+P', arrowUp: 'Alt+↑', arrowDown: 'Alt+↓' };
 const TOOL_GROUPS = [
   { id: 'cursor', tools: ['cursor'] },
   { id: 'lines', tools: ['trend', 'ray', 'extended', 'arrow', 'channel'] },
   { id: 'levels', tools: ['hline', 'hray', 'vline', 'avwap'] },
+  { id: 'volume', tools: ['vprofile'] },
   { id: 'shapes', tools: ['rect', 'text'] },
   { id: 'symbols', tools: ['arrowUp', 'arrowDown'] },
   { id: 'fib', tools: ['fib', 'measure'] },
@@ -473,6 +477,19 @@ $('#ext-btn').addEventListener('click', () => {
   toast(extendedHours.on ? t('app.ext.on') : t('app.ext.off'));
 });
 
+// 24/5: the overnight session as candles too (US stocks, with an Alpaca key). It adds to extended
+// hours, so turning it on turns those on as well.
+$('#night-btn').addEventListener('click', () => {
+  const on = !(extendedHours.on && overnightHours.on);
+  overnightHours.on = on;
+  if (on) extendedHours.on = true;
+  for (const v of views) {
+    if (v.source === 'YAHOO' && !tfById(v.state.tf).daily) v.load();
+  }
+  syncHeader();
+  toast(on ? t('app.night.on') : t('app.night.off'));
+});
+
 /**
  * Hides header button labels, a group at a time, until every button fits (rather than fixed
  * breakpoints, which break whenever a button is added or fonts differ).
@@ -567,6 +584,9 @@ function syncHeader() {
   const intraday = !tfById(v.state.tf).daily;
   $('#ext-btn').hidden = !(v.source === 'YAHOO' && intraday);
   $('#ext-btn').classList.toggle('on', extendedHours.on);
+  // 24/5 only where the server can add the overnight session (a US stock or ETF, with an Alpaca key).
+  $('#night-btn').hidden = !(v.source === 'YAHOO' && intraday && typeof v.meta?.overnight === 'boolean');
+  $('#night-btn').classList.toggle('on', extendedHours.on && overnightHours.on);
   $('#chart-type').value = v.state.chartType;
   queueMicrotask(fitHeader);
   $('#log-btn').classList.toggle('on', v.state.logScale);
@@ -620,6 +640,15 @@ window.addEventListener('wickline:alpaca', () => {
 function openSettings() {
   openHistorySettings(); // downloaded history: only with the app's own server
   $('#set-lang').value = savedLang() ?? '';
+  const tz = $('#set-tz');
+  tz.value = settings.chartTimeZone;
+  if (!tz.value) tz.value = 'exchange';
+  // "(UTC+2) Madrid": how far each zone is from UTC right now.
+  for (const o of tz.options) {
+    o.dataset.label ??= o.textContent;
+    const suffix = o.value === 'utc' ? '' : utcSuffix(o.value);
+    o.textContent = suffix ? `(${suffix}) ${o.dataset.label}` : o.dataset.label;
+  }
   $('#set-td-key').value = settings.tdKey;
   $('#set-td-rate').value = settings.tdRate;
   $('#set-api').value = settings.apiBase;
@@ -717,6 +746,8 @@ $('#data-mode').addEventListener('click', openSettings);
 settingsModal.addEventListener('mousedown', (e) => { if (e.target === settingsModal) settingsModal.hidden = true; });
 settingsModal.querySelector('.close').addEventListener('click', () => { settingsModal.hidden = true; });
 settingsModal.addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); }); // Escape reaches the key handler, which closes it
+// A pop-out or another window changed the chart clock: reload it the way this window does after saving.
+addEventListener('storage', (e) => { if (e.key === 'wickline.chartTimeZone') location.reload(); });
 $('#set-test').addEventListener('click', async () => {
   const status = $('#set-status');
   const key = $('#set-td-key').value.trim();
@@ -738,6 +769,7 @@ $('#settings-form').addEventListener('submit', async (e) => {
   settings.set('tdKey', $('#set-td-key').value.trim());
   settings.set('tdRate', Math.max(1, Math.round(Number($('#set-td-rate').value) || 8)));
   settings.set('apiBase', $('#set-api').value.trim());
+  settings.set('chartTimeZone', $('#set-tz').value);
   setLang($('#set-lang').value || null); // '' = follow the system
   settingsModal.hidden = true;
   location.reload(); // simplest way to reconnect every chart with the new sources
@@ -1639,7 +1671,7 @@ document.addEventListener('keydown', (e) => {
   if (e.altKey && !e.ctrlKey && !e.metaKey) {
     const k = e.key.toLowerCase();
     if (k === 'a') { openAlertDialog(); e.preventDefault(); return; }
-    const tool = { t: 'trend', h: 'hline', v: 'vline', r: 'rect', f: 'fib', c: 'channel', m: 'measure', x: 'text', w: 'avwap', arrowup: 'arrowUp', arrowdown: 'arrowDown' }[k];
+    const tool = { t: 'trend', h: 'hline', v: 'vline', r: 'rect', f: 'fib', c: 'channel', m: 'measure', x: 'text', w: 'avwap', p: 'vprofile', arrowup: 'arrowUp', arrowdown: 'arrowDown' }[k];
     if (tool) { selectTool(tool); e.preventDefault(); }
     return;
   }
@@ -1657,9 +1689,16 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// Clock (charts show exchange time for stocks and your local time for crypto)
+// The status-bar clock, in the chart's clock when one is chosen (the exchange's own time is per chart).
 function tickClock() {
-  $('#clock').textContent = new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const zone = chosenZone();
+  const now = new Date();
+  const text = now.toLocaleTimeString(locale, {
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    ...(zone ? { timeZone: zone === 'utc' ? 'UTC' : zone } : {}),
+  });
+  const suffix = utcSuffix(zone);
+  $('#clock').textContent = suffix ? `${text} ${suffix}` : text;
 }
 setInterval(tickClock, 1000);
 tickClock();
