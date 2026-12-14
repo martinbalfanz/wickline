@@ -85,12 +85,20 @@ ok('the limiter remembers a bounded number of scripts', () => {
 // --- the chart: one hook call per run, with the entry ---------------------------------------------
 globalThis.window = new EventTarget();
 const { ChartView } = await import('../public/js/chart-view.js');
+const { ScriptBenchmarks } = await import('../public/js/benchmark-data.js');
+// These prototype-only fixtures skip the real constructor; supply its fork-only benchmark collaborator.
+function chartFixture() {
+  const v = Object.create(ChartView.prototype);
+  v.state = {}; v.live = new Map(); v.compareEntries = new Map();
+  v.scriptBenchmarks = new ScriptBenchmarks(v, () => assert.fail('notice fixtures do not request benchmark feeds'));
+  return v;
+}
 const { engine, scriptStore } = await import('../public/js/scripts.js');
 const runner = engine(), previousRun = runner.run, previousGet = scriptStore.get;
 const main = { attachPrimitive(p) { p.attached({ chart: { timeScale: () => ({}) }, series: {}, requestUpdate() {} }); }, detachPrimitive(p) { p.detached(); }, setData() {} };
 const settle = () => new Promise((resolve) => setImmediate(resolve)); // drain then/catch/finally, not a timing sleep
 try {
-  const v = Object.create(ChartView.prototype), emitted = [];
+  const v = chartFixture(), emitted = [];
   const e = { inst: { id: 'legacy', scriptId: 'local', params: {} }, series: [] };
   v.live = new Map([['legacy', e]]); v.state = { symbol: 'SAMPLE', tf: '1h' }; v.meta = { tzOffset: 0 };
   v.bars = [{ time: 1700000000, open: 1, high: 2, low: 0, close: 1, volume: 1 }];
@@ -115,13 +123,13 @@ try {
   runner.run = previousRun; scriptStore.get = previousGet;
 }
 ok('removal and resets forget what was already shown', () => {
-  const v = Object.create(ChartView.prototype);
+  const v = chartFixture();
   const e = { def: { overlay: true }, inst: {}, series: [], noticeState: { scope: 'x', seen: new Set(['x']), pending: [] } };
   v.main = main; v.removeEntrySeries(e); assert.equal(e.noticeState, null);
 });
 // A pending pre-replay worker reply must not emit a stale toast.
 try {
-  const v = Object.create(ChartView.prototype), emitted = [], pending = [];
+  const v = chartFixture(), emitted = [], pending = [];
   const e = { script: true, inst: { id: 'replay', scriptId: 'local', params: {} }, series: [] };
   v.live = new Map([['replay', e]]); v.state = { symbol: 'SAMPLE', tf: '1h', chartType: 'candles' };
   v.meta = { tzOffset: 0 }; v.dataGen = 1;
