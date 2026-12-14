@@ -7,6 +7,7 @@
 //           Stocks come from Yahoo through it, no key needed.
 
 import { store } from './util.js';
+import { FUTURE_BARS_DEFAULT, futureBarsSetting } from './future-times.js';
 
 const listeners = new Set();
 
@@ -19,6 +20,8 @@ export const settings = {
   get tdRate() { return Number(store.get('tdRate', 8)) || 8; },
   /** The clock chart labels use: 'exchange' (the default), 'local', 'utc' or an IANA zone name. */
   get chartTimeZone() { return store.get('chartTimeZone', 'exchange'); },
+  /** Empty bars right of the last candle, with dates on the time axis (issue #31); 0: none. */
+  get futureBars() { return futureBarsSetting(store.get('futureBars', FUTURE_BARS_DEFAULT)); },
   set(key, value) {
     store.set(key, value);
     listeners.forEach((fn) => fn(key));
@@ -36,6 +39,7 @@ export function apiUrl(path) {
 let mode = null;
 let detecting = null;
 let features = [];
+let version = null;
 
 /** Resolves to 'server' or 'static'. Checked once per page load. */
 export function dataMode() {
@@ -46,6 +50,7 @@ export function dataMode() {
         const j = r.ok ? await r.json().catch(() => null) : null;
         mode = j?.app === 'wickline' ? 'server' : 'static';
         features = Array.isArray(j?.features) ? j.features : [];
+        version = mode === 'server' && typeof j.version === 'string' ? j.version.slice(0, 20) : null;
       } catch {
         mode = 'static';
       }
@@ -56,6 +61,12 @@ export function dataMode() {
 }
 
 export const isServerMode = () => mode === 'server';
+
+/**
+ * This page's version, as its own server reports it (the desktop app, `npm start`), or null when
+ * unknown. A server elsewhere (apiBase) may run a different version than this page.
+ */
+export const appVersion = () => (settings.apiBase.trim() ? null : version);
 
 /**
  * Whether this page's own server keeps downloaded history (js/history.js). Only for the server the

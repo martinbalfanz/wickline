@@ -3,8 +3,11 @@
 
 import { TA } from './indicators.js';
 import { runBacktest } from './backtest.js';
-import { LIMITS, normalizeColorInput, normalizeTimeInput, validInputKey, markerSize } from './script-sanitize.js';
+import { LIMITS, normalizeColorInput, normalizeTimeInput, validInputKey, markerSize, safeColor } from './script-sanitize.js';
 import { usesUtcTime } from './script-time.js';
+import { createDrawingApi } from './script-drawings-data.js';
+import { NOTICE_LIMITS } from './script-notices.js';
+import { cleanVersion, tooOld } from './script-version.js';
 import { indicatorApi } from './indicator-extensions.js';
 
 // Scripts can be shared publicly, so take away everything that reaches the network, the app's
@@ -89,7 +92,7 @@ function run({ code, data, inputs = {}, ctx = {} }) {
 
   const out = {
     meta: { name: 'Untitled script', short: '', overlay: false, precision: null },
-    inputs: [], plots: [], hlines: [], fills: [], markers: [], consts: {}, benchmarks: [],
+    inputs: [], plots: [], hlines: [], fills: [], markers: [], consts: {}, drawings: [], notices: [], benchmarks: [],
   };
 
   const toSeries = (v, what) => {
@@ -114,6 +117,18 @@ function run({ code, data, inputs = {}, ctx = {} }) {
   for (const [k, fn] of Object.entries(TA.bars)) ta[k] = (...args) => fn(bars, ...args);
   Object.freeze(ta);
 
+  // A script can name the Wickline version it needs; an older app says so instead of failing on
+  // an API it doesn't have. An unknown app version (the community check, a static copy) never blocks.
+  const versionError = (version) => Object.assign(
+    new Error(`This script needs Wickline ${version} or newer (this is ${ctx.appVersion}). Update Wickline to run it.`), { requires: version });
+  const requires = (opts) => {
+    if (opts.requires === undefined) return;
+    const version = cleanVersion(opts.requires);
+    if (!version) throw new Error(`requires: use a Wickline version such as '0.1.24', got ${JSON.stringify(opts.requires)}`);
+    out.meta.requires = version;
+    if (tooOld(ctx.appVersion, version)) throw versionError(version);
+  };
+
   // --- strategy (backtesting) ------------------------------------------------
   const strat = { declared: false, props: {}, entries: [], closes: [], exits: [], onBar: null };
   const toWhen = (when, what) => {
@@ -127,6 +142,7 @@ function run({ code, data, inputs = {}, ctx = {} }) {
   };
   const DIRS = { long: 'long', short: 'short', buy: 'long', sell: 'short' };
   const strategy = (name, opts = {}) => {
+    requires(opts);
     strat.declared = true;
     out.meta.name = String(name || 'Untitled strategy').slice(0, 60);
     out.meta.short = String(opts.shortName || '').slice(0, 30);
@@ -172,6 +188,14 @@ function run({ code, data, inputs = {}, ctx = {} }) {
 
   const api = {
     strategy,
+    draw: createDrawingApi(n, out.drawings, safeColor, !!ctx.noPlots),
+    notify(key, text) {
+      if (ctx.noPlots) return;
+      if (out.notices.length >= NOTICE_LIMITS.perRun) return; // extra notices are dropped; the script keeps running
+      if (typeof key === 'string' && key.length && typeof text === 'string') {
+        out.notices.push({ key: key.slice(0, NOTICE_LIMITS.key), text: text.slice(0, NOTICE_LIMITS.text) });
+      }
+    },
     ...indicatorApi(out, ctx, n),
     // data
     open, high, low, close, volume, time, time_utc, hl2, hlc3, ohlc4, n,
@@ -180,6 +204,7 @@ function run({ code, data, inputs = {}, ctx = {} }) {
     symbol: ctx.symbol || '',
     // declarations
     indicator(name, opts = {}) {
+      requires(opts);
       out.meta.name = String(name || 'Untitled script').slice(0, 60);
       out.meta.short = String(opts.shortName || '').slice(0, 30);
       out.meta.overlay = !!opts.overlay;
@@ -300,11 +325,15 @@ function run({ code, data, inputs = {}, ctx = {} }) {
       out.strategy = report;
     }
   } catch (e) {
+    // A script that declared a newer version can still reach a name this build lacks (say it caught
+    // the version error itself). Name the version it needs, not just the undefined name.
+    const needed = e?.requires || (e instanceof ReferenceError && tooOld(ctx.appVersion, out.meta.requires) ? out.meta.requires : null);
+    if (needed) return { ok: false, error: versionError(needed).message, requires: needed, current: ctx.appVersion, line: null, logs };
     return { ok: false, error: `${e.name || 'Error'}: ${e.message}`, line: errorLine(e, names), logs };
   }
   // A backtest over a date range shows only its report: a value per bar for each plot would be a lot
   // of memory over a million bars, for lines nobody sees.
-  if (ctx.noPlots) { out.plots = []; out.fills = []; }
+  if (ctx.noPlots) { out.plots = []; out.fills = []; out.drawings = []; out.notices = []; }
   return { ok: true, result: { ...out, logs } };
 }
 

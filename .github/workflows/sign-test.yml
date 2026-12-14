@@ -1,0 +1,70 @@
+# Test run of Windows code signing through SignPath (signpath.io, free for open source).
+# Builds the Windows installer and portable app, sends both to SignPath with the test
+# certificate, and keeps the signed files as a workflow artifact for 7 days. Nothing goes
+# to a release: the test certificate is self-signed, so Windows does not trust it.
+# Signing releases needs more than these steps: signing changes the installer's bytes, so
+# latest.yml (sha512, size) and the .blockmap that the updater checks must be rebuilt after it.
+#
+# Run it from Actions > "Test Windows signing" > Run workflow.
+# Needs the repo secret SIGNPATH_API_TOKEN: the API token of the "CI builds" user in SignPath,
+# and the artifact configuration .signpath/artifact-configuration.xml saved in SignPath with
+# the slug "windows-zip".
+name: Test Windows signing
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  sign:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Build the Windows downloads
+        shell: bash
+        run: npx electron-builder --win --publish never
+      # SignPath only signs files that GitHub stores as a workflow artifact first.
+      - name: Upload the unsigned files
+        id: unsigned
+        uses: actions/upload-artifact@v7
+        with:
+          name: wickline-windows-unsigned
+          path: |
+            dist/Wickline-for-Windows-Setup-*.exe
+            dist/Wickline-for-Windows-Portable-*.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Sign with SignPath (test certificate)
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: 2e21efe1-5a46-4845-8473-5c7a8de30b0b
+          project-slug: wickline
+          signing-policy-slug: test-signing
+          artifact-configuration-slug: windows-zip
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - name: Check both files carry a signature
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem signed -Recurse -Filter *.exe
+          if ($files.Count -ne 2) { throw "Expected 2 signed files, found $($files.Count)" }
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            if (-not $sig.SignerCertificate) { throw "$($f.Name) has no signature" }
+            "$($f.Name): signed by $($sig.SignerCertificate.Subject) (status $($sig.Status))"
+          }
+      - name: Keep the signed files
+        uses: actions/upload-artifact@v7
+        with:
+          name: wickline-windows-test-signed
+          path: signed
+          retention-days: 7
