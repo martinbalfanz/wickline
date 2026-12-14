@@ -187,7 +187,15 @@ ok('table and geometry provide no autoscale/axis/series interfaces or synthetic 
 
 globalThis.window = new EventTarget();
 const { ChartView } = await import('../public/js/chart-view.js');
-const view = Object.create(ChartView.prototype);
+const { ScriptBenchmarks } = await import('../public/js/benchmark-data.js');
+// These prototype-only fixtures skip the real constructor; supply its fork-only benchmark collaborator.
+function chartFixture() {
+  const v = Object.create(ChartView.prototype);
+  v.state = {}; v.live = new Map(); v.compareEntries = new Map();
+  v.scriptBenchmarks = new ScriptBenchmarks(v, () => assert.fail('drawing fixtures do not request benchmark feeds'));
+  return v;
+}
+const view = chartFixture();
 let attached=0,detached=0;
 view.main={attachPrimitive(p){attached++;p.attached({chart,series,requestUpdate:()=>{}});},detachPrimitive(p){detached++;p.detached();}};
 const entry={def:{overlay:true},inst:{},series:[]};
@@ -210,7 +218,7 @@ ok('removal/rebuild clears drawing primitives without touching main series', () 
   view.removeEntrySeries(entry);assert.equal(entry.drawPrim,null);assert.equal(detached,2);
 });
 ok('actual result application exposes only declared old inputs and no generated plot settings', () => {
-  const v = Object.create(ChartView.prototype), applied = {inst:{id:'draw',params:{in0:'#ABCDEF'}},series:[]};
+  const v = chartFixture(), applied = {inst:{id:'draw',params:{in0:'#ABCDEF'}},series:[]};
   v.chart = {panes:()=>[]}; v.main = view.main; v.state = {}; v.hooks = {};
   v.buildLegend = () => {}; v.updateLegend = () => {};
   v.applyScriptResult(applied, result, [10,20,30,40]);
@@ -222,7 +230,7 @@ ok('actual result application exposes only declared old inputs and no generated 
   assert.equal(applied.drawPrim, null); assert.deepEqual(applied.drawData, []);
 });
 ok('real reset rendering clears geometry before scheduling new worker output', () => {
-  const v = Object.create(ChartView.prototype), e = {script:true,def:{overlay:true},inst:{},series:[]};
+  const v = chartFixture(), e = {script:true,def:{overlay:true},inst:{},series:[]};
   v.main = view.main; v.applyScriptDrawings(e, result.drawings, [10,20,30,40]);
   v.live = new Map([['draw',e]]);
   v.dataGen = 1; v.state = {chartType:'candles',tf:'1h'}; v.bars = [];
@@ -237,7 +245,7 @@ ok('real reset rendering clears geometry before scheduling new worker output', (
 const { engine, scriptStore } = await import('../public/js/scripts.js');
 const runner = engine(), previousRun = runner.run, previousGet = scriptStore.get;
 try {
-  const v = Object.create(ChartView.prototype);
+  const v = chartFixture();
   const e = {inst:{id:'legacy',scriptId:'local',params:{}},series:[]};
   v.live = new Map([['legacy',e]]); v.state = {symbol:'SAMPLE',tf:'1h'}; v.meta = {tzOffset:0};
   v.bars = [{time:1700000000,open:1,high:2,low:0,close:1,volume:1}];
@@ -265,7 +273,7 @@ try {
   runner.run = previousRun; scriptStore.get = previousGet;
 }
 ok('replay newBars clears series and drawings without resetting the view', () => {
-  const v = Object.create(ChartView.prototype), cleared = [];
+  const v = chartFixture(), cleared = [];
   const e = {script:true,def:{overlay:true},inst:{},series:[{api:{setData:(data)=>cleared.push(data)}}]};
   v.main = {...view.main, setData:()=>{}};
   v.applyScriptDrawings(e, result.drawings, [10,20,30,40]);
@@ -287,7 +295,7 @@ ok('replay newBars clears series and drawings without resetting the view', () =>
 
 // A pending pre-replay worker reply must not repopulate the cleared geometry.
 try {
-  const v = Object.create(ChartView.prototype), pending = [];
+  const v = chartFixture(), pending = [];
   const e = {script:true,inst:{id:'replay',scriptId:'local',params:{}},series:[]};
   v.live = new Map([['replay',e]]); v.state = {symbol:'SAMPLE',tf:'1h',chartType:'candles'};
   v.meta = {tzOffset:0}; v.dataGen = 1;
