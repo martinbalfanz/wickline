@@ -28,6 +28,7 @@ A free, open-source charting platform.
 - **Curated lists:** 283 hand-picked instruments in 12 groups (world indices, European and Asian stocks, forex, commodities, futures, bond yields…).
 - **Live screeners:** top gainers, losers, most active, trending, and more.
 - **Symbol search:** one box searches every source at once (stocks, funds, indices, forex, futures and every crypto exchange). Each result shows its exchange and where its data comes from (Yahoo, Binance, Binance Futures, Coinbase, Bybit, OKX). Forex-style metal codes work too: XAUUSD and XAGUSD find gold and silver futures.
+- **Formula charts:** type a spread or ratio in the search, such as `GC=F/SI=F`, `(AAPL+MSFT)/2` or `BINANCE:BTCUSDT-BINANCEF:BTCUSDT`, and pick **Chart formula** (the top result). It uses `+ - * /`, brackets, minus signs and numbers, with up to 10 symbols. Put a ticker with a dash in quotes: `"BTC-USD"/"ETH-USD"`. Each symbol comes from its own source on the chart's timeframe; candles are kept only where every symbol has one, and update live when any of them trades. A formula works like any symbol: watchlists, alerts, indicators, drawings, replay, backtests and saved layouts. Click a symbol in the formula to see its results, and pick one to set its market (it becomes `YAHOO:TSLA`, for example); a formula whose symbols all have a market charts without looking them up. Click the title to edit it.
 - **Network proxy** for places where Yahoo, Binance or GitHub are blocked: the desktop app uses your system proxy, or an HTTP or SOCKS5 proxy you set (Clash, v2rayN…). Every data source, news and the update check go through it, and a change applies at once. See [Using a proxy](#using-a-proxy).
 
 **Screener: find stocks to trade**
@@ -96,6 +97,7 @@ A free, open-source charting platform.
 - **Display:**
   - Log or percent scale.
   - **Chart time** (⚙ → Chart time): the time axis, crosshair, replay clock and strategy tester in the exchange's own time (the default), your computer's, UTC, or a named zone, which the settings list shows with its distance from UTC. The status-bar clock and the panels' updated time follow it when you pick a zone; with exchange time they stay on the computer's clock. Daily and longer charts keep their session dates.
+  - **Future bars** (⚙ → Future bars): empty bars right of the last candle, 10 by default (0 turns them off, up to 500). The time axis shows their dates, so you can scroll there and place drawings at future times; a drawing keeps its exact time after a reload and once that candle exists. They follow the timeframe: daily charts skip weekends for markets closed then (crypto keeps all 7 days), intraday stock charts jump from the close to the next open, and months step by calendar month. They are time labels only: indicators, scripts, alerts, backtests and downloads never see them, and a replay shows none. The setting is also the empty margin a chart opens with.
   - **Compare** other symbols on the same chart.
   - A bar-close countdown.
   - Light and dark themes, with five presets (Crimson, Ember, Dusk, Signal, Ink).
@@ -167,6 +169,7 @@ A free, open-source charting platform.
 
 **Everything else**
 - Watchlist with live prices: drag symbols into any order, and group them into your own sections (add one with the button next to +, double-click its name to rename it, click it to collapse it).
+- Several named watchlists: create, rename, delete and switch them from the list picker. Paste or type a list such as `AAPL, MSFT, NVDA` into the add box to add them all at once. Click the % change header to sort high to low, low to high, then back to your own order (sorting never changes the saved order).
 - Saves your layout, charts, drawings, scripts and alerts on your computer.
 - Shareable links, such as `/#s=YAHOO:AAPL&tf=1D`.
 - Save the chart as a PNG.
@@ -314,6 +317,7 @@ A static site can also skip the key by pointing at someone's running server unde
 | `Alt+P` | Fixed-range volume profile |
 | `Alt+↑` · `Alt+↓` | Arrow up · arrow down (type its label right after placing it) |
 | `Shift` (while drawing) | Snap the line you are placing or dragging to 0° |
+| `↑` · `↓` | After clicking the watchlist or Markets: previous · next symbol there |
 | `Alt+Enter` | Maximize / restore the active chart |
 | `Shift+→` · `Shift+↓` | In a replay: next candle · play / pause |
 | `Esc` | Cancel drawing / choosing a replay start / close dialog |
@@ -344,6 +348,7 @@ Symbols are written as `SOURCE:TICKER`:
 | `YAHOO:EURUSD=X` | Forex |
 | `YAHOO:GC=F` · `YAHOO:ES=F` | Futures |
 | `YAHOO:^TNX` | US 10-year yield |
+| `FORMULA:GC=F/SI=F` · `FORMULA:(AAPL+MSFT)/2` | A formula of other symbols (a bare ticker is Yahoo's; type it in the search) |
 | `CRYPTOCAP:TOTAL` · `CRYPTOCAP:BTC.D` | Crypto market cap and dominance, daily: `TOTAL`, `TOTAL2` (without BTC), `TOTAL3` (without BTC and ETH), `BTC.D`, `ETH.D`, `USDT.D` |
 
 ## Writing your own indicators
@@ -409,6 +414,8 @@ UTC provenance: Yahoo retains its original epoch timestamps, including historica
 - **Errors:** shown in the editor's console and on the chart, with the line number.
 - **Live updates:** saving a script updates every chart that uses it.
 - **Your own judgment:** a script can't harm your computer, but its signals can be wrong. Read a strategy before you trade on it.
+
+For lines, boxes, labels, vertical lines and a table drawn without plot data, for in-app notices with notify(), and for declaring the Wickline version a script needs, see [Script drawings](docs/script-drawings.md).
 
 ### Sharing scripts with everyone
 
@@ -508,6 +515,7 @@ Web app (public/, plain static files), in the window or any browser:
 | `build/icon.png`, `.github/workflows/release.yml` | App icon, and the workflow that builds Windows/macOS/Linux installers for each tagged release. |
 | `public/` | **The web app.** Static files only, no build step. |
 | `public/js/env.js` | Detects the server and holds the website version's data settings (Twelve Data key, rate, server URL). |
+| `public/js/future-times.js` | The time points of the empty future bars right of the last candle (timeframe steps, weekends, session hours), and the time math drawings use there. |
 | `public/js/twelvedata.js`, `yahoo-direct.js` | Website-version data (no server): the optional Twelve Data client with a built-in rate limiter, and Yahoo's live stream decoded in the browser. |
 | `public/js/datafeed.js` | History and live data for each exchange and source, symbol search, and live quote lists. |
 | `server.mjs`, `lib/` | The optional server: relays Yahoo and Nasdaq (which block browsers), caches responses, and shares one Yahoo stream connection with every open window. `lib/screener.mjs` scores stocks for the screener; `lib/news.mjs` and `lib/calendar.mjs` rank headlines and build the calendar; `lib/markets.mjs` handles stock markets outside the US; `lib/heatmap-markets.mjs` builds the heatmap's crypto and non-US maps. |
@@ -529,9 +537,10 @@ Web app (public/, plain static files), in the window or any browser:
 | `public/js/point-editor.js`, `favorite-tools.js` | A drawing's exact prices, dates and label; favorite drawing tools and their floating bar. |
 | `public/js/drawings.js`, `primitives.js` | Drawing tools, shaded bands and the countdown, drawn through the chart library's plugin API. |
 | `public/js/volume-profile.js` | Fixed-range volume profile: volume by price bucket, point of control and the 70% value area (pure, unit-tested). |
-| `public/js/markets.js`, `market-browser.js`, `quote-list.js`, `watchlist.js`, `alerts.js`, `search.js` | Markets catalog, the fast-scrolling markets list, the watchlist (its order and sections), alerts, symbol search. |
+| `public/js/markets.js`, `market-browser.js`, `quote-list.js`, `watchlist.js`, `alerts.js`, `search.js`, `symbol-list.js` | Markets catalog, the fast-scrolling markets list, the watchlists (order, sections, named lists, sort), alerts, symbol search, adding a pasted list of symbols. |
 | `public/js/screener.js`, `heatmap.js`, `news.js` | The Screener, Heatmap (a squarified treemap) and News panels. |
 | `public/js/cryptocap.js`, `lib/cryptocap.mjs` | Crypto market cap and dominance (`CRYPTOCAP:` symbols): the chart feed, search rows and watchlist quotes; on the server, CoinMarketCap's daily data kept on disk and the indices built from it (pure parts unit-tested). |
+| `public/js/formula.js`, `formula-feed.js` | Formula charts (`FORMULA:` symbols): a small parser (no `eval`), lining the symbols' bars up and computing the candles and quotes (pure, unit-tested), and the chart feed that combines the symbols' own feeds. |
 | `public/js/options.js`, `lib/options.mjs` | The Options panel, and its option chains: Yahoo's and Deribit's in one shape, with Black-Scholes Greeks, implied volatility, expected move, put/call ratios, max pain and unusual activity (pure, unit-tested). |
 | `public/js/paper.js`, `trading.js` | Paper trading: the simulated account (orders, fills, stops, P&L) and the Paper trading panel. Bar replay lives in `chart-view.js`. |
 
@@ -561,6 +570,10 @@ Charts are rendered with [TradingView Lightweight Charts™](https://www.trading
   - Crypto trades 24/7; forex around the clock on weekdays.
   - Stocks: intraday candles include pre-market and after-hours trades (turn off with **Ext**). Overnight trades, and extended-hours trades on daily and longer charts, show as a separate price line (with an Alpaca key, **24/5** makes the overnight session candles too).
 - **News** comes from the outlets' public RSS feeds. Wickline shows each headline and links to the article on the outlet's site. The economic and earnings calendars come from Yahoo (unofficial, like its prices), and Fed meeting dates from the Federal Reserve's website. Yahoo's free data has no forecasts for most releases (none outside the US), so that column usually stays empty. Earnings outside the US show EPS in the company's own currency and market caps converted to dollars. A few countries' releases have no fixed day yet; those show as "TBC".
+- **Formula charts** compute each candle from the symbols' candles at the same time: open and close from their opens and closes, high and low as the furthest the formula reaches within those candles (for `GC=F/SI=F`: gold's high over silver's low). They have no volume, and a candle where the formula divides by zero is left out.
+  - Intraday candles line up by their start in UTC, daily ones by date. The chart shows the first symbol's time zone. Weekly and monthly charts group the daily formula.
+  - Markets with different hours (a stock and a crypto pair on 1h or longer) may share no candle times; the chart then says so. Try a lower timeframe or symbols from the same market.
+  - The watchlist's % change compares the formula now with the formula on each symbol's previous close (or 24 h ago for crypto). The Options panel and news don't apply to formulas.
 - **Alerts** are checked while Wickline is open (the app or a browser tab). Nothing runs in the cloud.
 - **Paper trading** fills orders while Wickline is open, at the prices it receives. When the price moves past a level between two live trades, a limit order (or take profit) fills at its own price and a stop (or stop loss) fills at the next trade, like a real stop would with slippage. In a replay it walks each candle open → low → high → close for a rising candle (open → high → low → close for a falling one), and fills a gap at the open. P&L is in each market's own currency and isn't converted.
 - **Storage:** settings, watchlist, drawings, scripts and alerts stay on your computer. They're kept in the desktop app's profile, or in the browser's `localStorage` for the website.

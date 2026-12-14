@@ -8,6 +8,7 @@ import { tfIdOf } from './timeframes.js';
 import { INDICATORS, PALETTE, UP, DOWN, defaultParams, indicatorLabel, optionLabel, heikinAshi, heikinAshiAt } from './indicators.js';
 import { DrawingLayer, DRAW_COLORS, SYMBOL_SIZE, TOOLS, isSymbol } from './drawings.js';
 import { ShiftDragMeasure } from './shift-measure.js';
+import { BarInspector, barChange, barIndexAt, placeBox } from './bar-inspector.js';
 import { PriceAxisActions } from './price-axis-actions.js';
 import { alertLineStyle, alertAtCoordinate, ALERT_LINE_ID_PREFIX } from './alert-line-style.js';
 import { applyEntryVisibility, isHidden, setHiddenFlag, syncMarkers } from './entry-visibility.js';
@@ -24,6 +25,8 @@ import { focusLatestBars } from './viewport.js';
 import { canRunCommunity } from './community.js';
 import { LIMITS, coerceParams, normalizeColorInput, safeColor, validInputKey } from './script-sanitize.js';
 import { positionSettingsPanel, readSettingsInput, renderSettingsInputs, settingsKeydown, settingsLayout } from './script-settings.js';
+import { ScriptDrawings } from './script-drawings.js';
+import { collectScriptNotices } from './script-notices.js';
 import { esc, formatNumber, formatVolume, uid, withAlpha, fixed, decimalComma, store } from './util.js';
 import { t, lang, locale } from './i18n.js';
 import { createTemplates, drawingStyleOf, stylePatch } from './templates.js';
@@ -31,6 +34,8 @@ import { savedListHtml, bindSavedList, openPopover, closePopover, popoverOpen } 
 import { askConfirm } from './confirm-dialog.js';
 import { startDownload, whenDownloaded, formatBytes } from './history.js';
 import { chosenZone, clockSeconds, chartSeconds, crosshairText, tickText } from './time-display.js';
+import { settings as appSettings } from './env.js';
+import { futureTimes } from './future-times.js';
 
 const DAY = 86400;
 const FLUSH_MS = 100;        // live redraws at most ~10 times per second per chart
@@ -418,6 +423,9 @@ export class ChartView {
     this.chartEl = this.el.querySelector('.chart-host');
     // The clock the labels use, read once: the settings dialog reloads the page after saving.
     this.tzZone = chosenZone();
+    // Empty bars right of the last candle (issue #31), read once like the clock. They are also the
+    // right margin the chart opens with; with none, the old 10-bar margin stays (without dates).
+    this.futureBars = appSettings.futureBars;
 
     this.chart = LWC.createChart(this.chartEl, {
       ...chartOptions(currentTheme),
@@ -430,7 +438,7 @@ export class ChartView {
       },
       rightPriceScale: { borderColor: THEMES[currentTheme].border, scaleMargins: { top: 0.1, bottom: 0.12 } },
       timeScale: {
-        borderColor: THEMES[currentTheme].border, rightOffset: 10, barSpacing: 8, timeVisible: true, secondsVisible: false,
+        borderColor: THEMES[currentTheme].border, rightOffset: this.futureBars || 10, barSpacing: 8, timeVisible: true, secondsVisible: false,
         ...(this.tzZone ? { tickMarkFormatter: (t, type) => tickText(this.meta, t, this.tzZone, this.tf?.daily, type, locale) } : {}),
       },
     });
@@ -475,6 +483,13 @@ export class ChartView {
       styleFor: (tool) => templates.defaultStyle(tool),
     });
     this.countdown = new Countdown(this, { up: CANDLES.up, down: CANDLES.down });
+    // The future's time points: a series with no values on a hidden scale of its own, so only the
+    // time scale sees them (labels, crosshair, drawings). this.bars never holds them (syncFuture).
+    this.future = [];
+    this.futureKey = '';
+    this.futureSeries = this.chart.addSeries(LWC.LineSeries, {
+      priceScaleId: 'wl-future', lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
+    }, 0);
 
     VIEWS.add(this);
     this.bindEvents();
@@ -564,6 +579,65 @@ export class ChartView {
     return { layer: this.drawings, host: this.chartEl, point };
   }
 
+  /** (x, y) of a mouse event in the plot area of any pane (x from the time scale's left edge), or null. */
+  plotPoint(e, clamp = false) {
+    const r = this.chartEl.getBoundingClientRect();
+    const ts = this.chart.timeScale();
+    const left = this.chart.priceScale('left').width();
+    let x = e.clientX - r.left - left, y = e.clientY - r.top;
+    const w = ts.width(), h = r.height - ts.height();
+    if (clamp) { x = Math.max(0, Math.min(w, x)); y = Math.max(0, Math.min(h, y)); }
+    return x >= 0 && x <= w && y >= 0 && y <= h ? { x, y } : null;
+  }
+
+  /** Press-and-hold readout: crosshair, legend and a box with the candle under the pointer (bar-inspector.js). */
+  inspectBarAt(e) {
+    if (!this.main || !this.bars.length) return false;
+    const p = this.plotPoint(e, true);
+    if (!p) return false;
+    const i = barIndexAt(this.chart.timeScale().coordinateToLogical(p.x), this.bars.length);
+    if (i < 0) return false;
+    const b = this.bars[i], pt = this.mainPoint(i);
+    const pane = this.chart.panes()[0], paneEl = pane?.getHTMLElement();
+    const py = paneEl ? e.clientY - paneEl.getBoundingClientRect().top : -1;
+    const hover = py >= 0 && py <= pane.getHeight() ? this.main.coordinateToPrice(py) : null;
+    this.chart.setCrosshairPosition(Number.isFinite(hover) ? hover : (pt.close ?? pt.value), pt.time, this.main);
+    this.updateLegend({ time: pt.time });
+    this.hooks.onCrosshair?.(this, { point: p, time: pt.time });
+
+    let box = this.el.querySelector('.bar-inspect');
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'bar-inspect';
+      box.setAttribute('role', 'status');
+      this.el.append(box);
+    }
+    const f = (v) => (Number.isFinite(v) ? this.formatPrice(v) : '—');
+    const cls = b.close >= b.open ? 'up' : 'down';
+    const c = barChange(b);
+    const sign = c && c.change >= 0 ? '+' : '';
+    const chg = c ? `${sign}${f(c.change)}${c.pct == null ? '' : ` (${sign}${fixed(c.pct, 2)}%)`}` : '—';
+    const row = (label, value) => `<span>${esc(label)}</span><b class="${cls}">${value}</b>`;
+    box.innerHTML = row(t('common.open'), f(b.open)) + row(t('common.high'), f(b.high))
+      + row(t('common.low'), f(b.low)) + row(t('common.closePrice'), f(b.close)) + row(t('common.change'), chg);
+    box.hidden = false;
+    const cell = this.el.getBoundingClientRect(), host = this.chartEl.getBoundingClientRect();
+    const at = placeBox(e.clientX - host.left, e.clientY - host.top, box.offsetWidth, box.offsetHeight,
+      host.width - this.chart.priceScale('right').width(), host.height - this.chart.timeScale().height());
+    box.style.left = `${at.left + host.left - cell.left}px`;
+    box.style.top = `${at.top + host.top - cell.top}px`;
+    return true;
+  }
+
+  endBarInspect() {
+    const box = this.el.querySelector('.bar-inspect');
+    if (box) box.hidden = true;
+    if (this.destroyed) return;
+    this.chart.clearCrosshairPosition();
+    this.updateLegend(null);
+    this.hooks.onCrosshair?.(this, { point: null, time: null });
+  }
+
   /** Hit a visible alert line/title/price label, without stealing drawing or trading gestures. */
   alertLineHit(e) {
     const d = this.drawings;
@@ -600,6 +674,15 @@ export class ChartView {
         return { x: Math.max(0, Math.min(this.chart.timeScale().width(), p.x)),
           y: Math.max(0, Math.min(this.chart.panes()[0].getHeight(), p.y)) };
       },
+    });
+    this.barInspector = new BarInspector(this.chartEl, {
+      canStart: () => !this.destroyed && !this.rebuilding && !this.replayPick && !this.drag && !!this.main && this.bars.length > 0
+        && this.drawings.tool === 'cursor' && !this.drawings.pending && !this.drawings.drag && !this.drawings.measuring
+        && !this.drawings.erasing && !this.shiftMeasure?.session && this.q('.overlay.loading').hidden,
+      // A hold on an alert line belongs to the alert (click to select, drag to move), not to the readout.
+      inside: (e) => !!this.plotPoint(e) && !this.alertLineHit(e),
+      show: (e) => this.inspectBarAt(e),
+      end: () => this.endBarInspect(),
     });
     this.el.addEventListener('pointerdown', (e) => {
       if (!e.target.closest('.lg-toggle')) this.hooks.onActivate?.(this);
@@ -706,7 +789,7 @@ export class ChartView {
       this.positionPaneLegends();
       if (this.needsViewportReset && this.bars.length && this.chart.timeScale().width() > 0) {
         this.needsViewportReset = false;
-        focusLatestBars(this.chart.timeScale());
+        this.focusLatestViewport(this.chart.timeScale());
       }
     });
     this.resizeObserver.observe(this.chartEl);
@@ -1050,6 +1133,8 @@ export class ChartView {
   }
 
   removeEntrySeries(entry) {
+    this.clearScriptDrawings(entry);
+    entry.noticeState = null;
     const was = this.rebuilding;
     this.rebuilding = true;
     try {
@@ -1137,6 +1222,7 @@ export class ChartView {
     const times = this.bars.map((b) => b.time);
     const runGen = this.loadGen;
     const dataGen = this.dataGen;
+    const noticeScope = JSON.stringify([script.code, entry.inst.params, this.state.symbol, this.tf.id, dataGen, times[0]]);
     engine().run(script.code, this.bars, entry.inst.params, {
       tfSec: this.tf.sec, symbol: this.state.symbol, tzOffset: this.meta.tzOffset, strategy: entry.inst.strategy,
       compareCloses: this.scriptBenchmarks.closes(),
@@ -1148,9 +1234,18 @@ export class ChartView {
         entry.error = null;
         entry.name = script.name;
         this.applyScriptResult(entry, res, times, hadError);
+        // The notice extension is optional on legacy results; ordinary plot runs need none of it.
+        if (Array.isArray(res.notices)) {
+          entry.noticeState = collectScriptNotices(entry.noticeState, noticeScope, times.at(-1), res.notices,
+            !!this.replay || isHidden(entry.inst) || !!entry.offChart);
+          // One toast per run, however many notices it has; the app names the script and limits the rate.
+          if (entry.noticeState.pending.length) this.hooks.onScriptNotices?.(this, entry, entry.noticeState.pending);
+        } else entry.noticeState = null;
       })
       .catch((err) => {
         if (this.destroyed || this.live.get(entry.inst.id) !== entry) return;
+        this.clearScriptDrawings(entry);
+        entry.noticeState = null;
         if (err.restarted) { entry.again = true; return; } // another script hung; just try again
         entry.halted = !!err.halted; // timed out (scripts.js); the message is in the UI language
         entry.error = err.line ? t('chart.err.scriptLine', { line: err.line, message: err.message }) : err.message;
@@ -1189,6 +1284,7 @@ export class ChartView {
       if (!structural && !entry.inst.colors?.[plot.key]) api.applyOptions({ color: plot.color });
       api.setData(times.map((t, i) => this.seriesPoint(entry, plot, i, t)));
     }
+    this.applyScriptDrawings(entry, res.drawings || [], times);
     // Markers go on the price series for overlays, else on the script's own first plot.
     const target = def.overlay ? this.main : entry.series[0]?.api;
     if (res.markers.length && target) {
@@ -1213,6 +1309,29 @@ export class ChartView {
     else this.updateLegend(this.lastCrosshair);
     if (changedParams) this.hooks.onChange?.(this);
     if (res.strategy) this.hooks.onStrategy?.(this, entry);
+  }
+
+  clearScriptDrawings(entry) {
+    if (entry.drawPrim && entry.drawTarget) {
+      try { entry.drawTarget.detachPrimitive(entry.drawPrim); } catch { /* series/chart already removed */ }
+    }
+    entry.drawPrim = null;
+    entry.drawTarget = null;
+    entry.drawData = [];
+  }
+
+  /** A script's draw.* output: on the price series for overlays, else on its own first plot (like markers). */
+  applyScriptDrawings(entry, drawings, times) {
+    const target = entry.def.overlay ? this.main : entry.series[0]?.api;
+    if (!target || !drawings.length) { this.clearScriptDrawings(entry); return; }
+    if (!entry.drawPrim || entry.drawTarget !== target) {
+      this.clearScriptDrawings(entry);
+      entry.drawTarget = target;
+      entry.drawPrim = new ScriptDrawings(() => entry.drawData, () => THEMES[currentTheme]);
+      target.attachPrimitive(entry.drawPrim);
+    }
+    entry.drawData = drawings.map((d) => ({ ...d, t1: times[d.i1], t2: times[d.i2] }));
+    entry.drawPrim.setHidden(isHidden(entry.inst) || !!entry.offChart);
   }
 
   /** Trade markers and entry→exit lines on the price series for a backtest result. */
@@ -1375,10 +1494,12 @@ export class ChartView {
     this.hoveredAlertId = null;
     this.priceAxisActions?.close();
     this.shiftMeasure?.cancel();
+    this.barInspector?.cancel();
     this.rebuilding = true;
     try {
       for (const entry of [...this.live.values()]) this.removeIndicatorSeries(entry);
       if (this.main) {
+        this.clearFuture(); // set again by renderAll, after the new main series has the bars
         this.main.detachPrimitive(this.drawings);
         this.main.detachPrimitive(this.countdown);
         this.alertLines = []; this.extLine = null;
@@ -1489,7 +1610,7 @@ export class ChartView {
     this.hooks.onChange?.(this);
   }
 
-  setTool(tool) { this.priceAxisActions?.close(); this.shiftMeasure.cancel(); this.drawings.setTool(tool); }
+  setTool(tool) { this.priceAxisActions?.close(); this.shiftMeasure.cancel(); this.barInspector?.cancel(); this.drawings.setTool(tool); }
   cancelDrawing() { return this.drawings.cancel(); }
   deleteSelectedDrawing() { return this.drawings.deleteSelected(); }
   duplicateSelectedDrawing() { return this.drawings.duplicateSelected(); }
@@ -1507,6 +1628,10 @@ export class ChartView {
       return;
     }
     const i = this.indexAtOrBefore(utc + (this.meta.tzOffset || 0));
+    // Another chart's crosshair in its empty future (issue #31): past this chart's last candle too.
+    if (i === this.bars.length - 1 && utc + (this.meta.tzOffset || 0) >= this.bars[i].time + this.tf.sec) {
+      this.chart.clearCrosshairPosition(); this.updateLegend(null); return;
+    }
     const range = this.chart.timeScale().getVisibleLogicalRange();
     const offScreen = range && (i < Math.floor(range.from) || i > Math.ceil(range.to));
     if (i < 0 || offScreen) { this.chart.clearCrosshairPosition(); this.updateLegend(null); return; }
@@ -1599,6 +1724,7 @@ export class ChartView {
   destroy() {
     this.priceAxisActions?.destroy();
     this.shiftMeasure.destroy();
+    this.barInspector?.destroy();
     this.destroyed = true;
     clearInterval(this.replay?.timer);
     VIEWS.delete(this);
@@ -1718,6 +1844,7 @@ export class ChartView {
     this.hoveredAlertId = null;
     this.priceAxisActions?.close();
     this.shiftMeasure.cancel();
+    this.barInspector?.cancel();
     const gen = ++this.loadGen;
     this.scriptBenchmarks.resetTimeframe();
     this.pauseReplay();
@@ -1789,8 +1916,14 @@ export class ChartView {
       f.close();
       if (this.replay) this.endReplay();
       this.bars = [];
+      this.clearFuture();
       this.main.setData([]);
-      for (const entry of this.live.values()) for (const { api } of entry.series) api.setData([]);
+      this.dataGen = (this.dataGen || 0) + 1; // a script run still pending is for the bars just dropped
+      for (const entry of this.live.values()) {
+        for (const { api } of entry.series) api.setData([]);
+        this.clearScriptDrawings(entry);
+        entry.noticeState = null;
+      }
       this.seriesLen = 0;
       this.drawings.setContext(this.state.symbol, tf.sec);
       this.drawings.setBars(this.bars, 10 ** -(this.meta?.precision ?? 2));
@@ -1897,9 +2030,10 @@ export class ChartView {
    */
   askHistory(ask, { resume = null, noThanks = null } = {}) {
     const box = this.q('.hist-ask');
-    box.querySelector('.ha-text').textContent = t('hist.ask', { size: formatBytes(ask.bytes, locale), symbol: this.ticker, tf: this.tf.id });
+    // ask.symbol: one symbol of a formula chart, whose history is what downloads.
+    box.querySelector('.ha-text').textContent = t('hist.ask', { size: formatBytes(ask.bytes, locale), symbol: ask.symbol ? displayTicker(ask.symbol) : this.ticker, tf: this.tf.id });
     box.hidden = false;
-    this.histAsk = { ask, resume, noThanks, symbol: this.state.symbol, tf: this.tf.id };
+    this.histAsk = { ask, resume, noThanks, symbol: ask.symbol || this.state.symbol, chart: this.state.symbol, tf: this.tf.id };
   }
 
   async answerHistory(yes) {
@@ -1911,7 +2045,7 @@ export class ChartView {
     try {
       const { id } = await startDownload(a.symbol, a.tf, a.ask.from, a.ask.to ?? null);
       const state = await whenDownloaded(id);
-      if (state === 'done' && this.state.symbol === a.symbol && this.tf.id === a.tf) a.resume?.();
+      if (state === 'done' && this.state.symbol === a.chart && this.tf.id === a.tf) a.resume?.();
     } catch (e) {
       this.hooks.onReplay?.(this, 'notice', e.message);
     }
@@ -1941,16 +2075,22 @@ export class ChartView {
     this.dirtyFrom = Infinity;
     if (this.state.chartType === 'heikin') this.ha = heikinAshi(this.bars);
     if (resetView || newBars) this.dataGen = (this.dataGen || 0) + 1; // other bars altogether (symbol, timeframe, a replay's window)
+    if (resetView || newBars) this.clearFuture(); // the old bars' future must not sit among the new bars
     this.main.setData(this.bars.map((_, i) => this.mainPoint(i)));
     for (const entry of this.live.values()) {
       // A script's lines hold the old bars until its worker answers. Cleared now, or their times stay on
       // the time scale next to the new ones, and the view jumps when they're replaced.
-      if ((resetView || newBars) && entry.script) for (const { api } of entry.series) api.setData([]);
+      if ((resetView || newBars) && entry.script) {
+        for (const { api } of entry.series) api.setData([]);
+        this.clearScriptDrawings(entry);
+        entry.noticeState = null;
+      }
       this.computeAndSet(entry);
     }
     for (const e of this.compareEntries.values()) this.renderCompare(e);
     this.seriesLen = this.bars.length;
     this.drawings.setBars(this.bars, 10 ** -(this.meta?.precision ?? 2));
+    this.syncFuture();
     this.chart.applyOptions({ timeScale: { timeVisible: !this.tf.daily } });
     if (resetView && this.bars.length) this.resetView();
     this.updateLegend(this.lastCrosshair);
@@ -1973,7 +2113,7 @@ export class ChartView {
     }
     // Bar-array indices may not match the time scale immediately after switching symbols.
     const scale = this.chart.timeScale();
-    focusLatestBars(scale);
+    this.focusLatestViewport(scale);
     this.needsViewportReset = scale.width() <= 0;
     if (this.pendingViewportFrame !== null) cancelAnimationFrame(this.pendingViewportFrame);
     const gen = this.loadGen;
@@ -1982,10 +2122,60 @@ export class ChartView {
       if (this.destroyed || gen !== this.loadGen || !this.bars.length || this.replay) return;
       const current = this.chart.timeScale();
       if (current.width() > 0) {
-        focusLatestBars(current);
+        this.focusLatestViewport(current);
         this.needsViewportReset = false;
       }
     });
+  }
+
+  // Future whitespace belongs on screen, but compare series can shift the logical bar indices.
+  // Keep the live-edge viewport fix for charts without future points.
+  focusLatestViewport(scale) {
+    const count = this.future?.length || 0;
+    if (!count || !this.bars.length || scale.width() <= 0) {
+      focusLatestBars(scale);
+      return;
+    }
+    const last = this.bars.length - 1;
+    const index = scale.timeToIndex?.(this.mainPoint(last).time);
+    const end = (Number.isFinite(index) ? index : last) + 1;
+    scale.setVisibleLogicalRange({ from: Math.max(-5, end - 150), to: end + count });
+  }
+
+  /**
+   * Keeps `futureBars` empty time points after the last bar (issue #31), none while replaying (the
+   * replay must not show what comes next). Only a new last bar changes them: when it lands on the
+   * first empty point, one point is appended; otherwise the few points are set again.
+   */
+  syncFuture() {
+    if (!this.futureSeries) return;
+    const count = this.replay ? 0 : this.futureBars;
+    const last = this.bars[this.bars.length - 1];
+    const key = count && last ? `${this.tf.id}|${count}|${last.time}` : '';
+    if (key === this.futureKey) return;
+    const prev = this.future;
+    const next = key ? futureTimes(this.bars, this.tf, count, { crypto: this.isCrypto }) : [];
+    this.futureKey = key;
+    this.future = next;
+    const shifted = next.length > 0 && next.length === prev.length && last.time === prev[0]
+      && next.every((t, i) => i === next.length - 1 || t === prev[i + 1]);
+    try {
+      if (shifted) this.futureSeries.update({ time: next[next.length - 1] });
+      else this.futureSeries.setData(next.map((time) => ({ time })));
+    } catch (e) {
+      console.warn('Future time points:', e);
+      this.future = [];
+    }
+    this.drawings.setFuture(this.future);
+  }
+
+  /** Drops the empty future points (new bars on the way, or the main series rebuilt). */
+  clearFuture() {
+    if (!this.futureSeries || (!this.futureKey && !this.future.length)) return;
+    this.futureKey = '';
+    this.future = [];
+    this.futureSeries.setData([]);
+    this.drawings.setFuture([]);
   }
 
   /** The "go to the latest candle" button: shown while the newest candle is off the right edge (issue #7). */
@@ -2121,6 +2311,7 @@ export class ChartView {
       console.warn('Live update fell back to a full redraw:', e);
       this.renderAll(false);
     }
+    this.syncFuture(); // a new bar moves the empty future along; a tick inside the last bar does nothing
     this.drawings.setBars(this.bars, 10 ** -(this.meta?.precision ?? 2));
     this.updateLegend(this.lastCrosshair);
     this.updateQuickTrade();
@@ -2135,6 +2326,7 @@ export class ChartView {
   startReplayPick() {
     this.priceAxisActions?.close();
     this.shiftMeasure.cancel();
+    this.barInspector?.cancel();
     if (!this.bars.length || !this.feed) return false;
     this.pauseReplay();
     if (this.replay) { this.bars = this.replay.all.slice(); this.renderAll(false, true); }

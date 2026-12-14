@@ -11,7 +11,7 @@ import {
 } from './chart-view.js';
 import { indicatorTemplateOf, indicatorsFromTemplate, layoutSnapshot } from './templates.js';
 import { savedListHtml, bindSavedList } from './saved-list.js';
-import { askConfirm } from './confirm-dialog.js';
+import { askConfirm, confirmOpen } from './confirm-dialog.js';
 import {
   PRESETS, FIELDS, palette, presetId, isCustomized, currentMode, applyAppearance, onAppearanceChange,
   setPreset, setColor, resetColors,
@@ -19,9 +19,14 @@ import {
 import { TOOLS, MAGNET_MODES } from './drawings.js';
 import { FavoriteToolsState, FavoriteToolsBar } from './favorite-tools.js';
 import { MiddleMouseEraser } from './middle-mouse-eraser.js';
-import { SymbolSearch } from './search.js';
+import { SymbolSearch, searchAll } from './search.js';
 import { QuoteList } from './quote-list.js';
-import { cleanList, isSection, sectionName, symbolsOf, addSection, renameSection, removeSection, moveEntry } from './watchlist.js';
+import {
+  cleanList, isSection, sectionName, symbolsOf, addSection, renameSection, removeSection, moveEntry,
+  loadWatchlists, addList, renameList, removeList, updateList, nextSort,
+} from './watchlist.js';
+import { resolveSymbols, addSymbols, bulkAddNotice } from './symbol-list.js';
+import { isFormula, formulaEditText } from './formula.js';
 import { MarketBrowser } from './market-browser.js';
 import { MARKET_GROUPS } from './markets.js';
 import { AlertManager, CONDITIONS, alertText, chime } from './alerts.js';
@@ -29,11 +34,13 @@ import { alertLineStyle } from './alert-line-style.js';
 import { ScriptEditor } from './script-editor.js';
 import { StrategyTester } from './strategy-tester.js';
 import { scriptStore, TEMPLATES } from './scripts.js';
+import { createNoticeLimiter, noticeMessage } from './script-notices.js';
 import {
   loadCommunity, communityHtml, communityCount, communityEntry, installedCopy, installCommunity, fetchCommunityCode,
   setCommunityView, likeUrl, isOfficial, authorLabel,
 } from './community.js';
 import { settings, apiUrl, dataMode } from './env.js';
+import { futureBarsSetting } from './future-times.js';
 import { chosenZone, utcSuffix } from './time-display.js';
 import { tdCheckKey } from './twelvedata.js';
 import { checkForUpdate } from './update.js';
@@ -188,6 +195,7 @@ const views = [];
 let activeView = null;
 let maximized = null;
 let crosshairOwner = null;
+const allowNotice = createNoticeLimiter(); // notify() toasts, per script
 
 // Resolve the real element under the pointer, even while the workspace owns pointer capture.
 new MiddleMouseEraser(chartsEl, (event) => {
@@ -203,10 +211,15 @@ function createView(state) {
     onActivate: (x) => setActive(x),
     onChange: (x) => {
       saveWorkspace();
-      if (x === activeView) { syncHeader(); syncTitle(); watchlistList.setActive(x.state.symbol); tester.render(); newsPanel.syncSymbol(); optionsPanel.syncSymbol(); }
+      if (x === activeView) { syncHeader(); syncTitle(); watchlistList.setActive(x.state.symbol); marketsList.setActive(x.state.symbol); tester.render(); newsPanel.syncSymbol(); optionsPanel.syncSymbol(); }
       trading.onViewChange(x);
     },
     onStrategy: (x, entry) => tester.onResult(x, entry),
+    onScriptNotices: (x, entry, notices) => {
+      // Named, and limited per script (on every chart it runs on), so one script can't flood the screen.
+      const { show, more } = allowNotice(entry.inst.scriptId ?? entry.inst.id, notices.length);
+      if (show) toast(noticeMessage(t, { script: entry.name, ticker: displayTicker(x.state.symbol), text: notices[0].text, more }));
+    },
     onAlpacaKey: () => openAlpacaKey(),
     onStatus: (x) => { if (x === activeView) syncStatus(); },
     onUpdate: (x) => { if (x === activeView) syncTitle(); trading.onChartUpdate(x); },
@@ -224,7 +237,7 @@ function createView(state) {
     onDrawingHistory: (x) => { if (x === activeView) syncDrawingHistory(); },
     onMaximize: (x) => setMaximized(maximized === x ? null : x),
     onPopout: popout,
-    onSearch: (x) => { setActive(x); search.open('open'); },
+    onSearch: (x) => { setActive(x); openSymbolSearch(x); },
     onEditScript: (x, id) => { if (id) editor.edit(id); },
     onSettings: () => openSettings(),
     onCreateAlert: (x, price) => openAlertDialog(x.state.symbol, price, x.meta.precision),
@@ -593,7 +606,8 @@ function syncHeader() {
   $('#rp-btn').classList.toggle('on', !!(v.replay || v.replayPick));
   $('#rp-btn').title = v.replay || v.replayPick ? t('app.hdr.rpExit') : t('app.hdr.rpTip');
   const src = SOURCES[v.source];
-  $('#source').textContent = src?.crypto
+  $('#source').textContent = v.source === 'FORMULA' ? t('formula.sourceNote')
+    : src?.crypto
     ? t('app.src.crypto', { name: src.name })
     : modeNow === 'static'
       ? t('app.src.static')
@@ -649,6 +663,7 @@ function openSettings() {
     const suffix = o.value === 'utc' ? '' : utcSuffix(o.value);
     o.textContent = suffix ? `(${suffix}) ${o.dataset.label}` : o.dataset.label;
   }
+  $('#set-future-bars').value = settings.futureBars;
   $('#set-td-key').value = settings.tdKey;
   $('#set-td-rate').value = settings.tdRate;
   $('#set-api').value = settings.apiBase;
@@ -747,7 +762,7 @@ settingsModal.addEventListener('mousedown', (e) => { if (e.target === settingsMo
 settingsModal.querySelector('.close').addEventListener('click', () => { settingsModal.hidden = true; });
 settingsModal.addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); }); // Escape reaches the key handler, which closes it
 // A pop-out or another window changed the chart clock: reload it the way this window does after saving.
-addEventListener('storage', (e) => { if (e.key === 'wickline.chartTimeZone') location.reload(); });
+addEventListener('storage', (e) => { if (e.key === 'wickline.chartTimeZone' || e.key === 'wickline.futureBars') location.reload(); });
 $('#set-test').addEventListener('click', async () => {
   const status = $('#set-status');
   const key = $('#set-td-key').value.trim();
@@ -770,6 +785,7 @@ $('#settings-form').addEventListener('submit', async (e) => {
   settings.set('tdRate', Math.max(1, Math.round(Number($('#set-td-rate').value) || 8)));
   settings.set('apiBase', $('#set-api').value.trim());
   settings.set('chartTimeZone', $('#set-tz').value);
+  settings.set('futureBars', futureBarsSetting($('#set-future-bars').value));
   setLang($('#set-lang').value || null); // '' = follow the system
   settingsModal.hidden = true;
   location.reload(); // simplest way to reconnect every chart with the new sources
@@ -793,12 +809,12 @@ function syncTitle() {
 }
 
 let toastTimer;
-function toast(msg) {
+function toast(msg, ms = 2400) {
   const el = $('#toast');
   el.textContent = msg;
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
+  toastTimer = setTimeout(() => { el.hidden = true; }, ms);
 }
 
 $('#chart-type').addEventListener('change', (e) => activeView?.setChartType(e.target.value));
@@ -1308,10 +1324,34 @@ scriptStore.onChange(() => { if (!indModal.hidden) renderIndicatorList(); });
 // Side panel: watchlist, markets, alerts
 // ---------------------------------------------------------------------------
 
-// Symbols and section headings in order (public/js/watchlist.js); collapsed sections by name.
-let watchSymbols = cleanList(store.get('watchlist', DEFAULT_WATCHLIST)) || [...DEFAULT_WATCHLIST];
-const collapsedSections = new Set(store.get('watchlistCollapsed', []));
-const saveCollapsed = () => store.set('watchlistCollapsed', [...collapsedSections]);
+// Several named watchlists (public/js/watchlist.js), one shown at a time: "watchlists" holds them
+// all, "watchlistActive" the shown one's id. A list saved before there were several ("watchlist",
+// with its collapsed sections in "watchlistCollapsed") becomes the first one, unchanged. Those two
+// keys keep a copy of the shown list, so an older version of the app still opens it.
+const loaded = loadWatchlists({
+  lists: store.get('watchlists', null),
+  active: store.get('watchlistActive', null),
+  legacy: store.get('watchlist', null),
+  legacyCollapsed: store.get('watchlistCollapsed', []),
+  fallback: DEFAULT_WATCHLIST,
+  firstName: t('wl.list.numbered', { n: 1 }),
+});
+let watchLists = loaded.lists;
+let activeListId = loaded.active;
+const shownList = () => watchLists.find((l) => l.id === activeListId) || watchLists[0];
+// The shown list: symbols and section headings in order; its collapsed sections by name.
+let watchSymbols = shownList().list;
+const collapsedSections = new Set(shownList().collapsed);
+function saveWatchlists() {
+  store.set('watchlists', watchLists);
+  store.set('watchlistActive', activeListId);
+  store.set('watchlist', watchSymbols);
+  store.set('watchlistCollapsed', [...collapsedSections]);
+}
+const saveCollapsed = () => {
+  watchLists = updateList(watchLists, activeListId, { collapsed: [...collapsedSections] });
+  saveWatchlists();
+};
 const watchlistList = new QuoteList($('#wl-rows'), {
   onSelect: (full) => activeView?.setSymbol(full),
   onRemove: (full) => setWatchlist(watchSymbols.filter((s) => s !== full)),
@@ -1327,7 +1367,8 @@ const watchlistList = new QuoteList($('#wl-rows'), {
       if (collapsedSections.delete(name)) { collapsedSections.add(next.name); saveCollapsed(); }
       setWatchlist(next.list);
     },
-    onRemove: (name) => {
+    onRemove: async (name) => {
+      if (!await askConfirm(t('wl.confirmDeleteSection', { name }))) return;
       if (collapsedSections.delete(name)) saveCollapsed();
       setWatchlist(removeSection(watchSymbols, name));
     },
@@ -1338,7 +1379,8 @@ const watchlistList = new QuoteList($('#wl-rows'), {
 
 function setWatchlist(list) {
   watchSymbols = cleanList(list) || [];
-  store.set('watchlist', watchSymbols);
+  watchLists = updateList(watchLists, activeListId, { list: watchSymbols });
+  saveWatchlists();
   watchlistList.setItems(watchSymbols.map((e) => (isSection(e)
     ? { section: sectionName(e), collapsed: collapsedSections.has(sectionName(e)) }
     : { full: e })));
@@ -1460,6 +1502,92 @@ $('#wl-sec-add').addEventListener('click', () => {
   watchlistList.editSection(name); // type its name right away
 });
 $('#wl-browse').addEventListener('click', () => showTab('markets'));
+
+// Several watchlists (#55): pick one, add, rename (in place of the picker) and delete (never the last).
+const listPicker = $('#wl-list');
+const listName = $('#wl-list-name');
+function renderListPicker() {
+  listPicker.innerHTML = watchLists.map((l) => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('');
+  listPicker.value = activeListId;
+  $('#wl-list-del').disabled = watchLists.length < 2;
+}
+function showList(id) {
+  if (!watchLists.some((l) => l.id === id)) return;
+  activeListId = id;
+  collapsedSections.clear();
+  for (const name of shownList().collapsed) collapsedSections.add(name);
+  watchlistList.el.scrollTop = 0;
+  setWatchlist(shownList().list);
+  renderListPicker();
+}
+function editListName() {
+  listName.value = shownList().name;
+  listPicker.hidden = true;
+  listName.hidden = false;
+  listName.focus();
+  listName.select();
+}
+function finishListName(save) {
+  if (listName.hidden) return;
+  listName.hidden = true;
+  listPicker.hidden = false;
+  if (save) { watchLists = renameList(watchLists, activeListId, listName.value); saveWatchlists(); }
+  renderListPicker();
+}
+listPicker.addEventListener('change', () => showList(listPicker.value));
+listName.addEventListener('keydown', (e) => {
+  e.stopPropagation(); // typing a name mustn't trigger the chart's shortcuts
+  if (e.key === 'Enter') finishListName(true);
+  if (e.key === 'Escape') finishListName(false);
+});
+listName.addEventListener('blur', () => finishListName(true));
+$('#wl-list-new').addEventListener('click', () => {
+  const next = addList(watchLists, t('wl.list.numbered', { n: watchLists.length + 1 }));
+  watchLists = next.lists;
+  showList(next.id);
+  editListName(); // type its name right away
+});
+$('#wl-list-rename').addEventListener('click', editListName);
+$('#wl-list-del').addEventListener('click', async () => {
+  const list = shownList();
+  if (watchLists.length < 2 || !await askConfirm(t('wl.list.confirmDelete', { name: list.name }))) return;
+  const next = removeList(watchLists, list.id, activeListId);
+  watchLists = next.lists;
+  showList(next.active);
+});
+
+// The % change header: high to low, low to high, then the list's own order. The view only: the saved order stays.
+let watchSort = null;
+$('#wl-sort').addEventListener('click', () => {
+  watchSort = nextSort(watchSort);
+  watchlistList.setSort(watchSort);
+  const head = $('#wl-sort');
+  if (watchSort) head.dataset.sort = watchSort; else delete head.dataset.sort;
+  head.querySelector('.wl-sort-arrow').textContent = watchSort === 'desc' ? '▼' : watchSort === 'asc' ? '▲' : '';
+});
+
+// ↑ ↓ move through the watchlist or the Markets list, whichever was clicked (or focused) last (#58).
+let keyList = null; // 'watchlist' | 'markets' | null
+const listOf = (el) => {
+  const box = el instanceof Element ? el.closest('[data-panel], .side-tabs [data-tab]') : null;
+  const which = box?.dataset.panel ?? box?.dataset.tab;
+  return which === 'watchlist' || which === 'markets' ? which : null;
+};
+document.addEventListener('pointerdown', (e) => { keyList = listOf(e.target); }, true);
+document.addEventListener('focusin', (e) => { const which = listOf(e.target); if (which) keyList = which; });
+let stepTimer;
+/** Moves the highlight one row (dir ±1) and opens that symbol like a click; false when no list is in play. */
+function stepList(dir, repeat) {
+  const list = keyList === 'markets' ? marketsList : keyList === 'watchlist' ? watchlistList : null;
+  const rows = keyList === 'markets' ? $('#mk-rows') : $('#wl-rows');
+  if (!list || rows.offsetParent === null) return false; // no list chosen, or it's hidden
+  const full = list.step(dir);
+  clearTimeout(stepTimer);
+  // Holding the key flips through rows quickly; the chart loads once it settles.
+  if (full && repeat) stepTimer = setTimeout(() => list.opts.onSelect(full), 150);
+  else if (full) list.opts.onSelect(full);
+  return true;
+}
 
 // Alerts
 const alertModal = $('#alert-modal');
@@ -1621,8 +1749,25 @@ const search = new SymbolSearch({
     } else if (mode === 'alert') openAlertDialog(full);
     else activeView?.setSymbol(full);
   },
+  // A typed or pasted list (#56): each symbol through the same search, then one notice for all of them.
+  onAddMany: async (tokens) => {
+    const listId = activeListId;
+    toast(t('wl.bulk.looking', { n: tokens.length }), 60000);
+    const { found, missing } = await resolveSymbols(tokens, searchAll);
+    const into = listId === activeListId ? watchSymbols : watchLists.find((l) => l.id === listId)?.list;
+    if (!into) return;
+    const { list, added, skipped } = addSymbols(into, found);
+    if (added.length && listId === activeListId) setWatchlist(list);
+    else if (added.length) { watchLists = updateList(watchLists, listId, { list }); saveWatchlists(); }
+    toast(bulkAddNotice({ added: added.length, skipped, missing }), 6000);
+  },
 });
-$('#symbol-btn').addEventListener('click', () => search.open('open'));
+/** The symbol search for a chart: a formula chart's opens with its formula, to change it (#69). */
+function openSymbolSearch(v = activeView) {
+  const sym = v?.state.symbol;
+  search.open('open', isFormula(sym) ? formulaEditText(sym) : '');
+}
+$('#symbol-btn').addEventListener('click', () => openSymbolSearch());
 
 // ---------------------------------------------------------------------------
 // Keyboard
@@ -1646,7 +1791,10 @@ document.addEventListener('keydown', (e) => {
     selectTool('cursor');
     return;
   }
-  if (isTyping(e) || anyModal() || !activeView) return;
+  if (isTyping(e) || anyModal() || confirmOpen() || !activeView) return;
+  // ↑ ↓ after clicking the watchlist or Markets: the previous / next symbol there (#58).
+  if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
+    && stepList(e.key === 'ArrowDown' ? 1 : -1, e.repeat)) { e.preventDefault(); return; }
   // Cmd+K on macOS / Ctrl+K on other platforms, using the built-in symbol picker.
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
     e.preventDefault();
@@ -1717,6 +1865,7 @@ window.addEventListener('hashchange', () => {
 const ws = loadWorkspace();
 renderToolbar();
 setWatchlist(watchSymbols);
+renderListPicker();
 renderAlerts();
 applyLayout(ws.layout);
 dataMode().then((mode) => {
